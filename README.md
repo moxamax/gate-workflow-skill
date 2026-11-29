@@ -53,8 +53,9 @@ Agent B 必須與開發者是不同類型的 agent，且未參與該 Gate 開發
 合計第四次退件時，停止自動返工並交由使用者決定。驗收案例有穩定編號，B 的每個問題都註明
 編號與證據；開發者逐條分成修正或反駁，有任一條反駁就在修改前停止，交由使用者決定。
 
-Gate 採可獨立展示或驗證的垂直切片，小 issue 可以只有一個 Gate。核准前，issue 草稿先交給
-未參與草擬的新 context，從零決策、可驗證與精簡三個視角審查；可指定由哪個 agent 審查。核准 issue 時一併約定
+Gate 採可獨立展示或驗證的垂直切片，小 issue 可以只有一個 Gate。核准前，issue 草稿一定交給
+另一種 agent（另一個 LLM）在新 session 審查，例如 Claude 草擬就由 Codex 或 Gemini 審查，
+從零決策、可驗證與精簡三個視角檢查；可指定由哪個 agent 審查，只有使用者明確說略過才略過。核准 issue 時一併約定
 測試邊界與驗收環境；適合自動測試的邏輯以一個行為、一個失敗測試、一個最小實作逐段完成，
 每個 Gate 同步必要文件後交給獨立驗收者。這沿用 `to-tickets` 的切片與 `tdd` 的測試精神；
 Gate 自行編排 commit、審查與交付，不再套用整套 `implement` 流程。
@@ -79,6 +80,7 @@ skills/
 │   ├── agents/openai.yaml
 │   └── references/
 │       ├── reviewer.md
+│       ├── draft-review.md
 │       ├── orca.md
 │       └── delivery.md
 └── orca-clean-orphan-workspace/
