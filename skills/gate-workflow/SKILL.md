@@ -44,14 +44,15 @@ Agent A 同時是協調者（管理 issue 狀態與接力）與開發者（只�
 5. 請使用者核准前，把草稿交給與草擬者不同類型的 agent（另一個 LLM）在新 session 審查，
    例如 Claude 草擬就由 Codex 或 Gemini 審查；同一種 agent 換 model、換 session 或開
    subagent 都不算。使用者指定審查者（agent 類型或可唯一辨識的既有 session）時用它；
-   未指定時，自行選一種本機可用、與草擬者不同類型的 agent。不論 Gate 多少、issue 多小
+   未指定時，先問使用者要用哪一種 agent 或哪個既有 session（可列出本機可用、與草擬者
+   不同類型的選項），得到回答後才送審。不論 Gate 多少、issue 多小
    都要審查，只有使用者明確說略過才略過。給審查者的資料、啟動方式與審查視角見
    [references/draft-review.md](references/draft-review.md)，送審前讀它。
 
    逐條標記採納或反駁（反駁附源頭證據），修正草稿後連同未採納項目及審查者的 agent 類型
    交給使用者。指定的審查者與草擬者同類型時，請使用者改指定另一種 agent 並停止。指定的
-   審查者無法取得，或未指定且找不到可用的另一種 agent 時，回報試過哪些 agent 與失敗原因，
-   等待使用者決定；不改由同類型 agent 或其他審查者代審。
+   審查者無法取得時，回報試過的方式與失敗原因，等待使用者決定；不改由同類型 agent 或
+   其他審查者代審。
 6. Issue 內文以 checkbox 記錄各 Gate；預留 PASS commit。只有使用者明確核准後才建立
    GitHub issue。建立後停止。
 
