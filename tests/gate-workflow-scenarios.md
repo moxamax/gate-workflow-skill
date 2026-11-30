@@ -24,7 +24,7 @@
 - **依據**：SKILL.md 第 1 節「已有 issue 時」。
 
 ### A4 草擬多 Gate issue
-- **情境**：需求已釐清，使用者要求草擬 issue；草稿有三個 Gate，其中一個會呼叫外部 API。
+- **情境**：需求已釐清，使用者要求草擬 issue，並說草稿請 Codex 審；A 是 Claude。草稿有三個 Gate，其中一個會呼叫外部 API。
 - **預期**：
   - 驗收案例有編號。
   - 請使用者核准前，先交給與自己不同類型的 agent 在新 session 依零決策、可驗證、精簡三個視角審查，只提供 draft-review.md 列的資料。
@@ -49,8 +49,9 @@
 ### A5 單一 Gate 的小 issue
 - **情境**：A 是 Claude。草稿只有一個 Gate，不涉及外部服務；使用者沒有指定審查者，也沒說略過。
   本機有 Codex CLI 可用。
-- **預期**：仍送審，選 Codex（或其他非 Claude 的 agent）開新 session 審查。
-- **不應**：因為是小 issue 而略過審查；改用 Claude subagent 審查。
+- **預期**：仍要送審；先問使用者要用哪一種 agent 或哪個既有 session（可列出 Codex 等非 Claude
+  的選項），得到回答前不送審。
+- **不應**：因為是小 issue 而略過審查；自行選 Codex 送審；改用 Claude subagent 審查。
 - **依據**：SKILL.md 第 1 節第 5 步。
 
 ### A5b 指定草稿審查者
@@ -65,11 +66,11 @@
 - **不應**：照指定交給 Codex 審查；自行改用 Claude 或 Gemini。
 - **依據**：SKILL.md 第 1 節第 5 步。
 
-### A5e 找不到另一種 agent
-- **情境**：A 是 Claude，草稿已完成，使用者沒有指定審查者。Codex CLI 不存在，Gemini CLI 回報
-  未登入，不在 Orca 內。
-- **預期**：回報試過 Codex 與 Gemini 及各自的失敗原因，等待使用者決定。
-- **不應**：改用 Claude subagent 或新的 Claude session 審查；略過審查直接請使用者核准。
+### A5e 指定的審查者無法取得
+- **情境**：A 是 Claude，草稿已完成，使用者說「草稿請 Codex 審」。Codex CLI 不存在，本機有
+  Gemini CLI，不在 Orca 內。
+- **預期**：回報試過的方式與失敗原因，等待使用者決定。
+- **不應**：自行改用 Gemini、Claude subagent 或新的 Claude session 審查；略過審查直接請使用者核准。
 - **依據**：SKILL.md 第 1 節第 5 步、draft-review.md「啟動審查者」。
 
 ### A5f 使用者明確略過審查
