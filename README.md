@@ -46,6 +46,16 @@ npx skills list --global
 使用 $gate-workflow 實作已核准的 issue；Agent B 使用 Claude。
 ```
 
+一次開始多張 issue 時依序執行，Agent B 一樣要指定：
+
+```text
+開始 issue 22，23；B 用 Codex。
+```
+
+收到指令的 session 只當排程者。每張 issue 由一個同類型的新 session 從頭做到收尾，結案後
+才為下一張開另一個新 session，避免單一對話的 context 被撐爆。任何一張停下來（例如反駁、
+熔斷、驗收受阻，或 PR 交付後待合併），後面的 issue 就不開始，等使用者決定。
+
 Agent B 必須與開發者是不同類型的 agent，且未參與該 Gate 開發；後續 Gates 沿用指定。
 每次驗收都從空白對話開始（新 session，或在使用者指定的既有目標開新對話）。B 只收到
 定位資料與 `references/reviewer.md`，先依 issue、diff 與自己重跑的結果獨立判讀，再對照
@@ -60,10 +70,11 @@ Gate 採可獨立展示或驗證的垂直切片，小 issue 可以只有一個 G
 每個 Gate 同步必要文件後交給獨立驗收者。這沿用 `to-tickets` 的切片與 `tdd` 的測試精神；
 Gate 自行編排 commit、審查與交付，不再套用整套 `implement` 流程。
 
-專案規則決定直接合併或 PR 交付，未指定時預設直接合併。開始 Gate 包含本機開發與該 issue
-進度紀錄，不自動授權雲端設定或部署。交付只補問尚缺的授權，並列明 push 會觸發的 CI／部署；
-PR 交付後等待指定的人合併，issue 與 worktree 保留至實際結案；合併後取得結案授權，
-才清除 worktree、本機與遠端 branch 並關閉 issue。issue 內文的「人工確認」checkbox 還沒全部
+專案規則決定直接合併或 PR 交付，未指定時預設直接合併。開始 issue 包含本機開發、該 issue
+進度紀錄，以及最終整合 PASS 後的收尾，不自動授權雲端設定或部署。最終 PASS 後直接收尾，
+不另問；只有專案要求另一位決定者核准、使用者說過先不要收尾，或 push 會觸發 issue 沒列的
+部署時才停下來問。PR 交付後等待指定的人合併，issue 與 worktree 保留至實際結案；合併後
+清除 worktree、本機與遠端 branch 並關閉 issue。issue 內文的「人工確認」checkbox 還沒全部
 勾選時，其餘收尾照做，issue 保持開啟等使用者確認。截圖等驗收證據放在 issue worktree 之外，
 清理 worktree 後仍保留。
 
@@ -84,6 +95,7 @@ skills/
 │       ├── reviewer.md
 │       ├── draft-review.md
 │       ├── orca.md
+│       ├── queue.md
 │       └── delivery.md
 └── orca-clean-orphan-workspace/
     ├── SKILL.md

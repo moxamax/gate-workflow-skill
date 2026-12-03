@@ -1,4 +1,4 @@
 interface:
   display_name: "GitHub Gate 自動驗收接力"
   short_description: "以垂直切片與核准邊界開發，獨立驗收後依授權合併或 PR 交付"
-  default_prompt: "使用 $gate-workflow 實作已核准的 issue，並由我指定與 Agent A 不同類型的 Agent B；在 issue worktree 依核准的測試邊界開發與獨立驗收，直到最終整合 PASS 或停止條件，再依專案交付方式與授權收尾。"
+  default_prompt: "使用 $gate-workflow 實作已核准的 issue，並由我指定與 Agent A 不同類型的 Agent B；在 issue worktree 依核准的測試邊界開發與獨立驗收，最終整合 PASS 後依專案交付方式自動收尾，或在停止條件停下。"
