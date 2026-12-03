@@ -1,7 +1,7 @@
 # Orca 環境的 Gate 操作
 
-terminal 在 Orca 內時，Agent A 依本檔完成 runtime 核對、issue worktree 解析與 Agent B 派送。
-其餘規則仍依 [SKILL.md](../SKILL.md)。
+terminal 在 Orca 內時，Agent A 與排程者依本檔完成 runtime 核對、issue worktree 解析，以及
+Agent B 與 issue session 的啟動。其餘規則仍依 [SKILL.md](../SKILL.md)。
 
 ## 核對 Orca runtime
 
@@ -24,18 +24,16 @@ CLI；只有這次核對仍確認沒開，才依 `$orca-cli` 指引啟動 Orca�
 
 ## 派送 Agent B
 
-開發交接完成後，依 `$orchestration` 的即時指引建立 review Task，並以開發時核對的 issue
-worktree 完整 id／絕對路徑啟動獨立的 Agent B。派送前核對 Agent B terminal 所屬的 worktree
-是該 issue worktree；從原 worktree 發出指令時，明確指定此目標，不以原 session 的
-`active`／`current` 推測。指定既有 terminal 時，交接前先在其中開新對話。
+開發交接完成後，依 `$orchestration` 的即時指引啟動一個 worker 擔任 Agent B：agent 是使用者
+指定的類型；worktree 是開發時核對的 issue worktree，以完整 id／絕對路徑明確指定，不以原
+session 的 `active`／`current` 推測；spec 是 SKILL.md 第 2 節的一句話 prompt。使用者指定
+既有 terminal 時，先核對它屬於該 issue worktree，依 `$orca-cli` 的即時指引在其中開新對話，
+再以該 terminal 啟動。
 
-review Task 的 spec 與送給 Agent B 的訊息就是 SKILL.md 第 2 節的一句話 prompt（定位資料）；
-改動說明、驗證結果與原因判定只放在 issue 交接留言，讓 B 先獨立判讀。
-
-啟動成功（含 input 已寫入或 TUI idle）只表示終端與交接文字已就位。接著讀 Agent B 畫面，
-確認它已開始處理這次交接；停在未送出的輸入框時，依 `$orca-cli` 送出該則交接並再核對一次。
-確認開始後才等待 `worker_done`，並依即時指引釋放 Agent B worker。交接已寫入但無法送出時
-（例如 terminal 已被使用者接管），回報後停止並請使用者重新指定 Agent B。
+啟動回執顯示 worker 已就緒，才算派送成功；接著結束回合等 `worker_done`。回執顯示失敗或
+狀態不明時，依即時指引處理，不自行重送。要看 B 的進度時用即時指引的 orchestration 指令，
+B 的 terminal 留給 B。指定的既有 terminal 無法使用時（例如已被使用者接管），回報後停止並
+請使用者重新指定 Agent B。
 
 `worker_done` 的 outcome 為 `succeeded` 只表示審查工作完成，不等於 Gate PASS；結論從訊息
 主旨或內文讀取。不得用非 Orca 的協作工具冒充 Orca orchestration。
