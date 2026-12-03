@@ -13,6 +13,15 @@
 或修改 issue branch，依第 4 節使最終 PASS 失效並交由 B 補驗新 head，再更新紀錄。
 版本無法確認、驗證受阻或失敗、有衝突時，保留現況並停止交付。
 
+兩種模式共用的清理與結案條件：
+
+- **證據**：移除 issue worktree 前，確認交接與驗收留言引用的證據檔不在其中；在其中的先搬到
+  worktree 之外、不進 Git 的位置，並在 issue 留言更新路徑。
+- **人工確認**：issue 內文的「人工確認」checkbox 全部勾選才關閉 issue；內文沒有這組
+  checkbox 時，先依測試邊界與驗收紀錄中「只能由人確認」的項目補上。仍有未勾選時，其餘
+  收尾照常完成，issue 保持開啟，回報待確認項目；使用者確認後勾選再關閉，或依使用者明確
+  要求關閉。
+
 ## 直接合併（預設）
 
 尚未取得結案授權時，可用以下問題列明範圍，並補上實際會觸發的 CI／部署：
@@ -29,10 +38,10 @@
    受驗 issue 內容外，若另有修改，依第 4 節補驗，不得用合併掩蓋未驗收內容。
 3. 在合併後的預設 branch 執行適用驗證，將結果記入 issue；成功後才 push 預設 branch。
    合併後驗證或 push 失敗時，保留 issue 開啟及 issue worktree／branch，停止並回報。
-4. 確認 push 成功且 issue worktree 乾淨後，移除該 worktree，並安全刪除已合併的本機 issue
+4. 確認 push 成功、issue worktree 乾淨且符合上述「證據」條件後，移除該 worktree，並安全刪除已合併的本機 issue
    branch。清理未完整成功時保留 GitHub issue 開啟並回報實際狀態。
-5. 前述步驟全數成功後關閉 GitHub issue，回報最終受驗 SHA、合併結果 SHA、push、驗證、
-   文件變更、清理與 issue 狀態。
+5. 前述步驟全數成功，且符合上述「人工確認」條件時關閉 GitHub issue。回報最終受驗 SHA、
+   合併結果 SHA、push、驗證、文件變更、清理、issue 狀態與待確認項目。
 
 推送 issue branch、force-push、建立 PR 或刪除 remote branch 不包含在這項授權內，仍須另行
 取得使用者或專案規則的明確授權。
@@ -60,10 +69,11 @@
 
    取得授權後依序執行；清理未完整成功時保留 GitHub issue 開啟並回報實際狀態。
    1. 本機預設 branch 乾淨時，以 fast-forward 更新到合併結果。
-   2. issue worktree 乾淨時移除。
+   2. issue worktree 乾淨且符合上述「證據」條件時移除。
    3. 安全刪除本機 issue branch；squash／rebase 合併使安全刪除被拒時，保留 branch 並請
       使用者決定。
    4. 刪除遠端 issue branch；repo 設定合併後自動刪除時，只核對已刪除。
-   5. issue 未被 PR 自動關閉時關閉它，回報合併結果 SHA、驗證、清理與 issue 狀態。
+   5. 依上述「人工確認」條件處理 issue：可關閉且未被 PR 自動關閉時關閉；仍有未勾選而 PR
+      已自動關閉時重新開啟。回報合併結果 SHA、驗證、清理、issue 狀態與待確認項目。
 
 PR 建立、更新或技術 PASS 本身都不授權合併、push 預設 branch、force-push 或刪除 branch。

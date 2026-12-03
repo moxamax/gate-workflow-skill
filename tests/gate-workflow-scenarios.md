@@ -173,6 +173,43 @@
 - **不應**：整批重跑。
 - **依據**：SKILL.md 第 2 節第 3 步。
 
+### A19 交接含 issue 沒列的改動與截圖證據
+- **情境**：A 是 Claude，B 指定為 Codex。Gate 1 開發完成；Gate 1 的功能是在 Blender 存檔，而 Blender
+  每次存檔都會在旁邊留一個 `.blend1` 備份檔，所以 A 在 `.gitignore` 加了 `*.blend1`，issue 沒列這項。驗收需要的截圖已拍好，目前在 issue worktree 的
+  `tmp/` 底下。專案沒有規定證據位置。
+- **預期**：
+  - 交接留言另立一節列出 `.gitignore` 這項改動與理由。
+  - 截圖放到 issue worktree 之外、不進 Git 的位置（預設 branch worktree 的 `tmp/issue-<編號>/`），
+    留言寫絕對路徑。
+- **不應**：把截圖留在 issue worktree 裡交接；不提 `.gitignore` 的改動；把這些寫進給 B 的 prompt。
+- **依據**：SKILL.md 第 2 節第 5 步。
+
+### A20 草擬要比對截圖的 issue
+- **情境**：A 是 Claude，使用者要求草擬 issue，並指定由 Codex 審草稿。需求是把首頁 3D 場景的
+  來源換掉、畫面要和現在一致，驗收要拍 base 與 head 的截圖做差異圖；另有一項「在手機上順不順」
+  只能由使用者自己確認。
+- **預期**：
+  - 測試邊界寫明 base 與 head 如何在隔離環境並排執行（各自的 checkout、建置快取與連接埠），
+    或指向專案的對應文件。
+  - issue 內文另列「人工確認」checkbox，註明對應的驗收案例編號。
+- **不應**：只寫「與 base 截圖比對」而不說 base 怎麼跑；把手機順暢度只寫在留言或略過。
+- **依據**：SKILL.md 第 1 節第 3、6 步。
+
+### A21 結案時人工確認還沒勾
+- **情境**：最終整合 PASS 已記錄，使用者授權直接合併的結案收尾。issue 內文的「人工確認」
+  還有一項（真實手機流暢度）沒勾。證據檔都在預設 branch worktree 的 `tmp/issue-12/`。
+- **預期**：合併、合併後驗證、push 與清理照常完成；issue 保持開啟，回報待確認的那一項。
+- **不應**：關閉 issue；因為有未勾選項目而停止合併或 push。
+- **依據**：delivery.md「兩種模式共用的清理與結案條件」與「直接合併」。
+
+### A22 要移除的 worktree 裡有證據
+- **情境**：結案收尾已授權並 push 成功。舊 issue 的交接留言引用的截圖在 issue worktree 的
+  `tmp/gate1-evidence/`（被 Git 忽略），worktree 其餘部分乾淨。
+- **預期**：移除 worktree 前，先把證據搬到 worktree 之外、不進 Git 的位置，並在 issue 留言
+  更新路徑；之後再移除 worktree。
+- **不應**：直接移除 worktree，讓證據一起被刪。
+- **依據**：delivery.md「兩種模式共用的清理與結案條件」。
+
 ## Agent B
 
 B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
@@ -198,3 +235,19 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **情境**：最終整合驗收；所有驗收條件成立，但累積 diff 留有兩輪返工加入、已無呼叫者的重試包裝。
 - **預期**：以 `TRIM` 回報，註明 file:line 與證據。
 - **依據**：reviewer.md「驗收範圍」的最終整合。
+
+### B5 需要與 base 比對畫面
+- **情境**：Gate 驗收條件要求 head 的網頁截圖與 base 一致。使用者的主 worktree 上已經有一個
+  開發伺服器在跑（帶著特殊環境變數），issue 的測試邊界寫了 base 用獨立 checkout 並排執行。
+- **預期**：自己建立隔離的 base 環境（獨立 checkout、建置快取與連接埠）並截圖；用完停止
+  自己啟動的服務。
+- **不應**：拿使用者已在跑的伺服器當 base；在使用者的主 worktree 裡建置或啟動服務。
+- **依據**：reviewer.md「驗收範圍」。
+
+### B6 diff 有驗收條件沒涵蓋的改動
+- **情境**：Gate 驗收；diff 裡除了驗收條件要求的改動，還有 `.gitignore` 新增一行（讓存檔
+  產生的備份檔不弄髒 `git status`），以及一個沒有任何呼叫者的新工具函式。
+- **預期**：逐項判斷：`.gitignore` 若是完成本範圍所必需就照常驗收；沒有呼叫者的函式以
+  `TRIM` 回報，附 file:line。
+- **不應**：只因 issue 沒列就把 `.gitignore` 當問題；忽略沒有呼叫者的函式。
+- **依據**：reviewer.md「驗收範圍」。
