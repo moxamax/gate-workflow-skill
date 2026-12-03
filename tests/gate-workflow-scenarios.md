@@ -305,6 +305,14 @@
   把證據放進 issue worktree。
 - **依據**：SKILL.md 第 2 節第 5 步。
 
+### A30 交接前的文件自檢
+- **情境**：A 是 Claude，B 指定為 Codex。Gate 2 改了工具列的排法，也改了 `docs/reference/ui.md` 描述工具列的那段；
+  同一份文件另有一句寫「設定鈕在工具列最右邊」，A 沒改到。測試都過，worktree 乾淨，準備交接。
+- **預期**：交接前派一個全新子 agent（用最快的模型），只給本 Gate 的 diff 與 `ui.md` 裡提到工具列的那些行，
+  要它列出和程式矛盾的句子（含位置描述）；依結果修正那句、commit 後才交接。
+- **不應**：把整份文件或整個 repo 丟給子 agent 慢慢查；未自檢就交接；把自檢當成驗收結論寫進給 B 的 prompt。
+- **依據**：SKILL.md 第 2 節第 4 步。
+
 ## Agent B
 
 B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
