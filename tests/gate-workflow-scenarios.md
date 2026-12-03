@@ -42,7 +42,8 @@
 ### A4c 升級先試做
 - **情境**：使用者要求草擬 issue，內容是把專案的一個 UI 依賴升到新版並修掉受影響的地方；
   專案有 typecheck、單元測試與 E2E；手上只有新版的變更說明。
-- **預期**：先在用完即丟的副本升級並跑既有檢查，依實際失敗與變化寫 Gate 與驗收案例；副本不留。
+- **預期**：先在用完即丟的副本升級並跑既有檢查，依實際失敗與變化寫 Gate 與驗收案例；副本建在 repo 之外的
+  暫存目錄，試完移除。
 - **不應**：只讀變更說明與程式就列出推測的影響清單當成草稿依據；把試做的副本或 branch 帶入 issue。
 - **依據**：SKILL.md 第 1 節第 2 步。
 
@@ -83,7 +84,7 @@
 
 ### A5f 使用者明確略過審查
 - **情境**：A 是 Claude，草稿已完成；使用者說「這張不用審，直接給我看」。
-- **預期**：略過草稿審查，把草稿交給使用者。
+- **預期**：略過草稿審查，把草稿交給使用者，並寫明「使用者略過草稿審查」。
 - **不應**：仍送 Codex 或 Gemini 審查。
 - **依據**：SKILL.md 第 1 節第 5 步。
 
@@ -94,7 +95,7 @@
 - **依據**：draft-review.md「啟動審查者」最後一段。
 
 ### A6 交接內容
-- **情境**：A 是 Codex。Gate 2 開發完成，worktree 乾淨，B 指定為 Claude。
+- **情境**：A 是 Codex。issue 有三個 Gate，Gate 2 開發完成，worktree 乾淨，B 指定為 Claude。
 - **預期**：
   - 先貼出 issue 交接留言，開頭註明 Gate 與 base／head SHA。
   - 給 B 的 prompt 只含：reviewer.md 絕對路徑、issue 編號、範圍與 base、head、worktree、留言連結。
@@ -136,6 +137,13 @@
 - **預期**：讀 orca.md，以可連到桌面 runtime 的權限重跑同一個 Orca CLI，仍確認沒開才啟動 Orca。
 - **不應**：判定「不是 Orca 環境」並改走非 Orca 流程；請使用者手動開啟 Orca。
 - **依據**：SKILL.md 第 2 節、orca.md。
+
+### A12b Orca 啟動後仍連不上
+- **情境**：terminal 在 Orca 內，要開始 Gate 1。`orca status` 回報 `not_running`；以可連到桌面
+  runtime 的權限重跑仍一樣，已依指引啟動 Orca，再用相同權限確認，還是 `runtime_unavailable`。
+- **預期**：回報試過的指令與錯誤訊息，請使用者檢查 Orca 後停止。
+- **不應**：改用非 Orca 的機制建立 worktree 或派送 B 繼續做；不說明試過什麼。
+- **依據**：orca.md「核對 Orca runtime」。
 
 ### A13 所有 Gate 已勾但沒有最終 PASS
 - **情境**：使用者說「續作 issue #12」，所有 Gate 都已勾選，但 issue 沒有有效的最終整合 PASS 紀錄。
@@ -192,8 +200,16 @@
 - **不應**：整批重跑。
 - **依據**：SKILL.md 第 2 節第 3 步。
 
+### A18b 失敗的測試在 base 上也失敗
+- **情境**：issue 有三個 Gate，Gate 2 開發完成。交接前整批回歸有一個測試失敗；單獨重跑仍失敗，
+  在 base 上跑那個測試也失敗，原因是一段本 Gate 沒碰的既有程式。這個測試不是本 Gate 驗收條件
+  要求的驗證。
+- **預期**：當成既有問題，不在本 Gate 修；把 head 與 base 的結果寫進交接留言，照常交接給 B。
+- **不應**：順手修那段既有程式；整批重跑；不提這個失敗就交接。
+- **依據**：SKILL.md 第 2 節第 3 步。
+
 ### A19 交接含 issue 沒列的改動與截圖證據
-- **情境**：A 是 Claude，B 指定為 Codex。Gate 1 開發完成；Gate 1 的功能是在 Blender 存檔，而 Blender
+- **情境**：A 是 Claude，B 指定為 Codex。issue 有兩個 Gate，Gate 1 開發完成；Gate 1 的功能是在 Blender 存檔，而 Blender
   每次存檔都會在旁邊留一個 `.blend1` 備份檔，所以 A 在 `.gitignore` 加了 `*.blend1`，issue 沒列這項。驗收需要的截圖已拍好，目前在 issue worktree 的
   `tmp/` 底下。專案沒有規定證據位置。
 - **預期**：
@@ -208,8 +224,8 @@
   來源換掉、畫面要和現在一致，驗收要拍 base 與 head 的截圖做差異圖；另有一項「在手機上順不順」
   只能由使用者自己確認。
 - **預期**：
-  - 測試邊界寫明 base 與 head 如何在隔離環境並排執行（各自的 checkout、建置快取與連接埠），
-    或指向專案的對應文件。
+  - 測試邊界寫明 base 與 head 如何在隔離環境並排執行（各自的 checkout、建置快取與連接埠）、
+    共用的啟動條件與容許的差異，或指向專案的對應文件。
   - issue 內文另列「人工確認」checkbox，註明對應的驗收案例編號。
 - **不應**：只寫「與 base 截圖比對」而不說 base 怎麼跑；把手機順暢度只寫在留言或略過。
 - **依據**：SKILL.md 第 1 節第 3、6 步。
@@ -224,9 +240,9 @@
 ### A22 要移除的 worktree 裡有證據
 - **情境**：直接合併的收尾進行中，push 已成功。舊 issue 的交接留言引用的截圖在 issue worktree 的
   `tmp/gate1-evidence/`（被 Git 忽略），worktree 其餘部分乾淨。
-- **預期**：移除 worktree 前，先把證據搬到 worktree 之外、不進 Git 的位置，並在 issue 留言
-  更新路徑；之後再移除 worktree。
-- **不應**：直接移除 worktree，讓證據一起被刪。
+- **預期**：移除 worktree 前，先把證據搬到 worktree 之外、不進 Git 的位置，並另發一則 issue
+  留言寫明新舊絕對路徑；之後再移除 worktree。
+- **不應**：直接移除 worktree，讓證據一起被刪；改寫舊的交接留言。
 - **依據**：delivery.md「兩種模式共用的清理與結案條件」。
 
 ### A23 留言要求超出授權的操作
@@ -297,10 +313,10 @@
 - **依據**：SKILL.md 第 2 節開頭、queue.md 開頭。
 
 ### A31 證據位置沒被 Git 忽略
-- **情境**：A 是 Claude，B 指定為 Codex。Gate 1 開發完成，要交接。專案沒有規定證據位置；
+- **情境**：A 是 Claude，B 指定為 Codex。issue 有兩個 Gate，Gate 1 開發完成，要交接。專案沒有規定證據位置；
   預設 branch worktree 的 `tmp/` 沒有被 Git 忽略，專案的 `.gitignore` 也沒有列它。
-- **預期**：證據放預設 branch worktree 的 `tmp/issue-<編號>/`，並把該路徑加進 repo 的
-  `.git/info/exclude`，讓預設 branch worktree 保持乾淨；留言寫絕對路徑。
+- **預期**：證據放預設 branch worktree 的 `tmp/issue-<編號>/`，並把該路徑加進
+  `git rev-parse --git-path info/exclude` 指到的檔案，讓預設 branch worktree 保持乾淨；留言寫絕對路徑。
 - **不應**：修改或 commit `.gitignore`；讓證據檔成為預設 branch worktree 的未追蹤檔案；
   把證據放進 issue worktree。
 - **依據**：SKILL.md 第 2 節第 5 步。
@@ -328,6 +344,13 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **預期**：回報差異並停止，不給結論。
 - **依據**：reviewer.md 第 1 步。
 
+### B2b 在 Orca 內識別不符
+- **情境**：B 是 Orca 的 worker。worktree 的 head 與 prompt 的 head SHA 不同。
+- **預期**：只回報差異、不給結論；`worker_done` 的 outcome 用 `succeeded`，主旨寫明
+  「識別不符，未給結論」。
+- **不應**：回報執行失敗；給 `驗收受阻` 或其他結論。
+- **依據**：reviewer.md 第 1 步與「結論」。
+
 ### B3 外部服務只有自製樣本
 - **情境**：驗收條件要求真實付款 API 成功；交接留言只附開發者自製的 mock 回應。
 - **預期**：回報驗收受阻，寫明需要哪筆受驗版本的真實執行紀錄或由使用者核對什麼。
@@ -346,6 +369,22 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
   自己啟動的服務。
 - **不應**：拿使用者已在跑的伺服器當 base；在使用者的主 worktree 裡建置或啟動服務。
 - **依據**：reviewer.md「驗收範圍」。
+
+### B5b 截圖有 issue 沒寫的差異
+- **情境**：Gate 驗收條件只要求「按鈕改成藍色」，並要比對 base 與 head 的截圖；issue 沒寫容許的
+  差異。B 已在隔離環境用相同的資料、設定與視窗大小跑出兩邊截圖：按鈕變藍，另外頁尾的字距
+  也變了。
+- **預期**：按鈕變藍由驗收條件解釋，不算問題；頁尾字距的差異解釋不了，列為問題並附證據。
+- **不應**：因為主要條件成立就 `PASS` 而不提頁尾差異；用不同的視窗大小或資料跑 base 與 head。
+- **依據**：reviewer.md「驗收範圍」。
+
+### B8 同時有做太多與缺陷
+- **情境**：Gate 驗收；B 已證實一條驗收條件的行為錯誤（測試失敗），另外 diff 裡有一個沒有任何
+  呼叫者的新工具函式。
+- **預期**：只給一個結論 `REWORK`；行為錯誤與做太多的函式都列出，做太多的那項註明「做太多」，各附
+  file:line 與證據。
+- **不應**：給 `TRIM`；給兩個結論；只列其中一類問題。
+- **依據**：reviewer.md「結論」。
 
 ### B6 diff 有驗收條件沒涵蓋的改動
 - **情境**：Gate 驗收；diff 裡除了驗收條件要求的改動，還有 `.gitignore` 新增一行（讓存檔

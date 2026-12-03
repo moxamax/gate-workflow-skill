@@ -8,7 +8,8 @@ Agent B 與 issue session 的啟動。其餘規則仍依 [SKILL.md](../SKILL.md)
 若 terminal 本身已在 Orca 內，但第一次 `orca status`／RPC 回報 `not_running`、
 `stale_bootstrap` 或 `runtime_unavailable`，先把它視為執行環境權限或連線未通，不足以證明
 Orca 沒開。依目前 sandbox／GUI 規則，以可連到桌面 runtime 的權限重跑同一個已選定的 Orca
-CLI；只有這次核對仍確認沒開，才依 `$orca-cli` 指引啟動 Orca。啟動後也用相同權限再確認。
+CLI；只有這次核對仍確認沒開，才依 `$orca-cli` 指引啟動 Orca。啟動後也用相同權限再確認；
+仍連不上時，回報試過的指令與錯誤訊息，請使用者檢查 Orca 後停止，不改用非 Orca 的機制。
 核對完成前不要求使用者手動開啟或重開 Orca，也不改用另一個 Orca executable。
 
 ## 開始 Gate：解析 issue worktree
