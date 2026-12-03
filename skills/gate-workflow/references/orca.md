@@ -39,3 +39,14 @@ review Task 的 spec 與送給 Agent B 的訊息就是 SKILL.md 第 2 節的一�
 
 `worker_done` 的 outcome 為 `succeeded` 只表示審查工作完成，不等於 Gate PASS；結論從訊息
 主旨或內文讀取。不得用非 Orca 的協作工具冒充 Orca orchestration。
+
+## 開 issue session
+
+依序執行多張 issue（[queue.md](queue.md)）時，排程者先依上文「核對 Orca runtime」，再依
+`$orchestration` 的即時指引為目前這一張啟動一個 worker：agent 是排程者自己的類型，
+worktree 用排程者所在的主要 worktree（issue worktree 由 issue session 依上文建立），
+spec 是 queue.md 的一句話 prompt。啟動後結束回合，等 `worker_done`。
+
+issue session 自己也是 worker，照上文派送 Agent B；它的回報寫在 `worker_done` 內文。
+outcome 為 `succeeded` 只表示它已停下來回報，結果從內文讀取。要把使用者的決定送回
+同一個 issue session 時，用即時指引的 `send` 指向該 dispatch。

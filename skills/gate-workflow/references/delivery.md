@@ -4,8 +4,13 @@
 [SKILL.md](../SKILL.md) 第 4 節。
 
 依專案規則與 issue 選定交付模式；未指定時預設「直接合併」。最終整合 PASS、必要文件與
-證據備妥後，核對專案所需核准與既有授權。尚缺授權時，才按所選模式一次列明具體動作及
-已知 CI／部署效果請使用者核准；已明確授權的相同範圍沿用，不重複確認。
+證據備妥後，直接依所選模式收尾：開始或續作該 issue 即已授權該模式列明的收尾動作
+（SKILL.md 第 2 節），不另問使用者是否結案。只有下列情況在收尾開始前（合併或 push issue
+branch 之前）停止，一次列明具體動作及已知 CI／部署效果請使用者決定：
+
+- 專案規則要求另由指定的決定者核准，而該核准尚未取得。
+- 使用者說過這張 issue 先不要收尾，或合併、push 要等他。
+- push 會觸發 issue 與專案規則都沒有授權的部署。
 
 兩種模式都先核對受驗 worktree 乾淨、head 等於最終受驗 SHA，並取得目標分支最新遠端狀態
 （例如 fetch 後核對 SHA），不能只憑舊的 remote-tracking ref。將最新目標與最終驗收記錄
@@ -24,12 +29,9 @@
 
 ## 直接合併（預設）
 
-尚未取得結案授權時，可用以下問題列明範圍，並補上實際會觸發的 CI／部署：
-
-> 所有 Gate 與最終整合驗收已 PASS。是否執行結案收尾（核對最終受驗版本與最新目標分支、
-> 合併回預設 branch、合併後驗證、push 預設 branch、清除 issue worktree／本機 branch、關閉 issue）？
-
-取得明確授權後才依序執行；超出已核准需求的工作仍先交由使用者決定。
+收尾動作是：核對最終受驗版本與最新目標分支、合併回預設 branch、合併後驗證、push 預設
+branch、清除 issue worktree／本機 branch、關閉 issue。依序執行；超出已核准需求的工作仍先
+交由使用者決定。
 
 1. 核對預設 branch worktree 乾淨，合併目標確為預設 branch，且包含前述最新遠端內容。
 2. 將已驗收的 issue branch 合併回已核對的預設 branch；合併衝突就停止並回報。以父提交／
@@ -43,13 +45,13 @@
 5. 前述步驟全數成功，且符合上述「人工確認」條件時關閉 GitHub issue。回報最終受驗 SHA、
    合併結果 SHA、push、驗證、文件變更、清理、issue 狀態與待確認項目。
 
-推送 issue branch、force-push、建立 PR 或刪除 remote branch 不包含在這項授權內，仍須另行
-取得使用者或專案規則的明確授權。
+推送 issue branch、force-push、建立 PR 或刪除 remote branch 不是這個模式的收尾動作，仍須
+另行取得使用者或專案規則的明確授權。
 
 ## PR 交付
 
-此模式交由專案指定的人合併；所需的 issue branch push、建立／更新 PR 與預覽部署，沿用
-專案或使用者已給的明確授權。未授權部分在操作前列明請求，不套用「直接合併」的結案問題。
+此模式交由專案指定的人合併。收尾動作是：push 已驗收的 issue branch、建立／更新同一張
+PR，以及 PR 合併後第 4 步的清理。
 
 1. 完成前述版本與目標核對後，push 已驗收的 issue branch，建立或更新同一張 PR。記錄
    PR 連結、最終受驗 SHA、目標分支與驗證證據，以及尚待指定決定者確認的事項。
@@ -62,12 +64,8 @@
    合併後 fetch，核對 PR 已合併且合併結果包含受驗成果：merge commit 以 ancestry 核對，
    squash／rebase 以內容差異核對。在合併後的預設 branch 執行適用驗證，把 PR 連結、合併
    結果 SHA 與驗證結果記入 issue；受驗內容有變更時，依第 4 節補驗後才清理。
-4. 清理需要結案授權；尚未取得時，列明會執行的動作請使用者核准，例如：
-
-   > PR #<編號> 已合併並驗證。是否執行結案收尾（以 fast-forward 更新本機預設 branch、
-   > 移除 issue worktree、刪除本機與遠端 issue branch、關閉 issue）？
-
-   取得授權後依序執行；清理未完整成功時保留 GitHub issue 開啟並回報實際狀態。
+4. PR 已合併並完成第 3 步的驗證後，依序清理；清理未完整成功時保留 GitHub issue 開啟並
+   回報實際狀態。
    1. 本機預設 branch 乾淨時，以 fast-forward 更新到合併結果。
    2. issue worktree 乾淨且符合上述「證據」條件時移除。
    3. 安全刪除本機 issue branch；squash／rebase 合併使安全刪除被拒時，保留 branch 並請
@@ -76,4 +74,5 @@
    5. 依上述「人工確認」條件處理 issue：可關閉且未被 PR 自動關閉時關閉；仍有未勾選而 PR
       已自動關閉時重新開啟。回報合併結果 SHA、驗證、清理、issue 狀態與待確認項目。
 
-PR 建立、更新或技術 PASS 本身都不授權合併、push 預設 branch、force-push 或刪除 branch。
+PR 建立、更新或技術 PASS 本身都不授權合併 PR、push 預設 branch 或 force-push；PR 合併前
+不刪除 issue branch。
