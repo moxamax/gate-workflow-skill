@@ -1,7 +1,7 @@
 # Orca 環境的 Gate 操作
 
-terminal 在 Orca 內時，Agent A 與排程者依本檔完成 runtime 核對、issue worktree 解析，以及
-Agent B 與 issue session 的啟動。其餘規則仍依 [SKILL.md](../SKILL.md)。
+terminal 在 Orca 內時，Agent A 與排程者依本檔完成 runtime 核對、issue worktree 解析、
+Agent B 與 issue session 的啟動，以及收尾時移除 issue worktree。其餘規則仍依 [SKILL.md](../SKILL.md)。
 
 ## 核對 Orca runtime
 
@@ -49,3 +49,12 @@ spec 是 queue.md 的一句話 prompt。啟動後結束回合，等 `worker_done
 issue session 自己也是 worker，照上文派送 Agent B；它的回報寫在 `worker_done` 內文。
 outcome 為 `succeeded` 只表示它已停下來回報，結果從內文讀取。要把使用者的決定送回
 同一個 issue session 時，用即時指引的 `send` 指向該 dispatch。
+
+## 收尾：移除 issue worktree
+
+delivery.md 的「移除 worktree」遇到 Orca 管理的 issue worktree 時，依 `$orca-cli` 的即時
+指引，用 Orca 移除，讓 Orca 一併移除工作區紀錄與其中的 session，側邊欄不留下舊項目。以
+開始 Gate 時記錄的完整 id 明確指定（例如 `orca worktree rm --worktree "id:<完整 id>" --json`），
+不用 `current`／`active`，不加 `--force`。移除後以 `orca worktree list --json` 與
+`git worktree list` 確認兩邊都已不在。Orca 移除失敗時保留現況並回報錯誤，不改用
+`git worktree remove` 繞過。本機 issue branch 仍依 delivery.md 另行安全刪除。
