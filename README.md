@@ -1,33 +1,25 @@
 # Kai 的 Orca 工作流程技能包
 
-這個 repository 提供兩個可獨立觸發、也可透過 [`npx skills`](https://github.com/vercel-labs/skills) 一起安裝與更新的 agent skills。
+這個 repository 提供可透過 [`npx skills`](https://github.com/vercel-labs/skills) 安裝與更新的 agent skill。
 
 | Skill | 用途 |
 | --- | --- |
 | `gate-workflow` | 以人工核准編排垂直切片 issue、Gate worktree、開發、獨立驗收、返工與合併／PR 交付。 |
-| `orca-clean-orphan-workspace` | 安全清除 Orca 側邊欄的 `Unknown`／孤兒工作區，同時保留底層資料夾與 Git 資料。 |
 
-## 一次安裝兩個 skills
+## 安裝
 
-需要 Node.js。以下指令會安裝兩個 skills，並讓 `npx skills` 記錄來源以供後續更新：
-
-```sh
-npx skills add moxamax/gate-workflow-skill --skill '*' --global
-```
-
-安裝程式會詢問目標 agent；選擇實際使用的 Codex、Claude Code 或其他相容 agent 即可。若只想安裝其中一個：
+需要 Node.js。以下指令會安裝 skill，並讓 `npx skills` 記錄來源以供後續更新：
 
 ```sh
 npx skills add moxamax/gate-workflow-skill --skill gate-workflow --global
-npx skills add moxamax/gate-workflow-skill --skill orca-clean-orphan-workspace --global
 ```
+
+安裝程式會詢問目標 agent；選擇實際使用的 Codex、Claude Code 或其他相容 agent 即可。
 
 ## 更新與確認
 
-同時更新這個技能包的兩個 skills：
-
 ```sh
-npx skills update gate-workflow orca-clean-orphan-workspace --global
+npx skills update gate-workflow --global
 ```
 
 確認安裝狀態：
@@ -64,29 +56,19 @@ npx skills list --global
   情況，以及 PR 交付後待合併。多張 issue 時，任何一張停下來，後面的就不開始。
 - **只有你能做**：issue 內文「人工確認」的項目。沒勾完時其餘收尾照做，issue 保持開啟。
 
-```text
-使用 $orca-clean-orphan-workspace 清除 Orca 側邊欄的 Unknown 專案，保留底層資料夾。
-```
-
-`orca-clean-orphan-workspace` 只允許 metadata-only 的 `forget-local` 路徑；它不會授權刪除目標 worktree、repository 或其檔案系統內容。
-
 ## Repository 結構
 
 ```text
 skills/
-├── gate-workflow/
-│   ├── SKILL.md
-│   ├── agents/openai.yaml
-│   └── references/
-│       ├── reviewer.md
-│       ├── draft-review.md
-│       ├── orca.md
-│       ├── queue.md
-│       └── delivery.md
-└── orca-clean-orphan-workspace/
+└── gate-workflow/
     ├── SKILL.md
     ├── agents/openai.yaml
-    └── references/renderer-forget-local.md
+    └── references/
+        ├── reviewer.md
+        ├── draft-review.md
+        ├── orca.md
+        ├── queue.md
+        └── delivery.md
 scripts/check_skills.py           # 靜態檢查
 tests/gate-workflow-scenarios.md  # 情境測試
 TESTING.md                        # 測試方式與實測紀錄
