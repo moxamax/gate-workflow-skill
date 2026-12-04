@@ -46,7 +46,9 @@ Agent A 同時是協調者（管理 issue 狀態與接力）與開發者（只�
    驗收要比較 base 與 head 的執行結果（如截圖、效能）時，寫明兩者如何在隔離環境並排
    執行（各自的 checkout、建置快取與連接埠）、共用的啟動條件（資料、設定、裝置／視窗）與
    容許的差異；專案有對應文件就指向它。
-4. 列出交付模式（直接合併或 PR 交付）、專案規定的決定者與所需核准。涉及外部操作時，
+4. 列出交付模式（直接合併或 PR 交付）、專案規定的決定者與所需核准。另列驗收節奏：各 Gate
+   改動小且風險低（不涉及外部操作、資料遷移、安全或核心流程）時寫「只做最終整合驗收」並附
+   理由，其餘寫「逐 Gate 驗收」（預設，未寫時也是）；差別見第 3 節。涉及外部操作時，
    列明目標環境、資料範圍、操作及授權，包括 push 觸發的 CI／部署。需求或驗收條件本身
    不等於執行授權；帳單、IAM、secrets、正式資料與部署等操作，依使用者或專案已有的明確
    授權執行，缺少時在該操作前才詢問（收尾的 push 會觸發的部署，依 `references/delivery.md`
@@ -150,13 +152,13 @@ Agent A 的對話／terminal 可以留在原 worktree；實作、驗證、stage 
      預設 branch worktree 也保持乾淨。
    - **交給驗收者的一句話 prompt**：只含定位資料，即本技能 `references/reviewer.md` 的
      絕對路徑、issue 編號、驗收範圍及其 base 完整 SHA（範圍種類見 reviewer.md）、受驗
-     head 完整 SHA、worktree id／絕對路徑，以及交接留言連結。
+     head 完整 SHA、worktree id／絕對路徑，以及交接留言連結；補驗另附前次結論留言連結。
 
    派送時記下 B 的 agent 類型與 session／terminal，供第 4 節與 B 結論所附識別核對。驗收
    方法由 B 依 `references/reviewer.md` 決定，交接只提供證據線索。
 6. 立即依第 3 節把 prompt 交給獨立驗收者並等待結論，不需使用者下達驗收指示。
 
-Gate 1 的 diff 起點是 issue branch 的起點；後續 Gate 是上一個 PASS commit。將起點解析為
+Gate 1 的 diff 起點是 issue branch 的起點；後續 Gate 是上一個 PASS（或自驗）commit。將起點解析為
 固定 SHA，不以會移動的 branch 名稱代替。交接後至結論核對完成，A 暫停修改受驗 worktree。
 
 ## 3. 獨立驗收
@@ -176,6 +178,10 @@ B 依 [references/reviewer.md](references/reviewer.md) 驗收；該檔是驗收�
 四種結論（`PASS`、`TRIM`、`REWORK`、`驗收受阻`）的唯一來源，Agent A 準備交接與核對結論
 前也讀它。B 收到的只有一句話 prompt 與 issue 上的紀錄；開發過程的對話與推論留在 Agent A。
 B 回報結論後停止，由 Agent A 依下一節記錄並接續或停止。
+
+issue 內文寫明「只做最終整合驗收」時（使用者開始時才指定，先寫回內文），最後 Gate 之前的
+Gate 不派 B：A 完成第 2 節第 1 到 4 步後，把第 5 步交接留言的內容記為自驗留言，勾選該 Gate、
+把 commit 標為「自驗」，直接開始下一個 Gate。最後 Gate 照常交接，prompt 只列最終整合一種範圍。
 
 ## 4. 記錄結論與接續 Gate
 
@@ -217,7 +223,9 @@ A 的反證，等待使用者決定。處理 `REWORK` 前，先判定問題的�
 記錄為 issue 留言。分析深度與實際風險、成本及效益相稱。
 
 根因分析不擴大目前 Gate 的實作範圍；新增的預防措施若超出 issue 留言列出的問題，回報並等待
-使用者決定。完成適用驗證、commit 與交接後，自動重新驗收。
+使用者決定。完成適用驗證、commit 與交接後，自動重新驗收。退件修正後的重新驗收用補驗範圍
+（Gate N 補驗或最終整合補驗，見 reviewer.md「驗收範圍」）；驗收受阻恢復或識別不符後的
+重新驗收仍用原範圍。
 
 ### 返工熔斷
 
