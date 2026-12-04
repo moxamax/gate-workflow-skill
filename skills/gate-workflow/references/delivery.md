@@ -8,9 +8,11 @@
 （SKILL.md 第 2 節），不另問使用者是否結案。只有下列情況在收尾開始前（合併或 push issue
 branch 之前）停止，一次列明具體動作及已知 CI／部署效果請使用者決定：
 
-- 專案規則要求另由指定的決定者核准，而該核准尚未取得。
+- 專案規則要求另由指定的決定者核准，而該核准尚未取得。只寫「push 要等使用者明確要求」
+  的規則已由開始 issue 滿足（SKILL.md 第 2 節），不屬此項。
 - 使用者說過這張 issue 先不要收尾，或合併、push 要等他。
-- push 會觸發 issue 與專案規則都沒有授權的部署。
+- push 會觸發 issue 與專案規則都沒寫到的部署（例如正式環境）。專案規則或 issue 已寫明 push
+  後會自動部署的環境（例如 staging）算已授權，不因此停止。
 
 兩種模式都先核對受驗 worktree 乾淨、head 等於最終受驗 SHA，並取得目標分支最新遠端狀態
 （例如 fetch 後核對 SHA），不能只憑舊的 remote-tracking ref。將最新目標與最終驗收記錄
@@ -26,6 +28,15 @@ branch 之前）停止，一次列明具體動作及已知 CI／部署效果請�
   checkbox 時，先依測試邊界與驗收紀錄中「只能由人確認」的項目補上。仍有未勾選時，其餘
   收尾照常完成，issue 保持開啟，回報待確認項目；使用者確認後勾選再關閉，或依使用者明確
   要求關閉。
+- **合併後驗證**：合併結果與最終受驗 head 內容相同時（`git diff --quiet <最終受驗 SHA>
+  <合併結果 SHA>` 成功，例如目標分支在最終 PASS 後沒動），這項核對就是合併後驗證，記入
+  issue，不重跑測試；內容不同時，在合併後的預設 branch 執行適用驗證。
+- **移除 worktree**：從預設 branch worktree 操作，不在要移除的 worktree 內執行。先停止在
+  issue worktree 內執行的開發伺服器、watch 等程序，再確認 worktree 乾淨且符合「證據」條件。
+  issue worktree 由 Orca 建立或解析時，依 [orca.md](orca.md)「收尾：移除 issue worktree」
+  移除；其他環境用 `git worktree remove "<絕對路徑>"`，不加 `--force`。移除後以
+  `git worktree list` 確認已不在。Agent A 自己的 session 在 issue worktree 內時，不移除它，
+  其餘收尾照做，回報時附上移除指令，請使用者關閉該 session 後執行。
 
 ## 直接合併（預設）
 
@@ -36,10 +47,10 @@ branch 之前）停止，一次列明具體動作及已知 CI／部署效果請�
    ancestry 與內容差異確認合併結果確實包含已驗收成果，並記錄 issue head 與合併結果 SHA。
    正常 merge commit 可有不同 SHA，不因此當作未驗收的開發 commit；除已核對的目標與
    受驗 issue 內容外，若另有修改，依 SKILL.md 第 4 節補驗，不得用合併掩蓋未驗收內容。
-3. 在合併後的預設 branch 執行適用驗證，將結果記入 issue；成功後才 push 預設 branch。
+3. 依上述「合併後驗證」驗證，將結果記入 issue；成功後才 push 預設 branch。
    合併後驗證或 push 失敗時，保留 issue 開啟及 issue worktree／branch，停止並回報。
-4. 確認 push 成功、issue worktree 乾淨且符合上述「證據」條件後，移除該 worktree，並安全刪除已合併的本機 issue
-   branch。清理未完整成功時保留 GitHub issue 開啟並回報實際狀態。
+4. 確認 push 成功後，依上述「移除 worktree」移除 issue worktree，再以 `git branch -d` 安全
+   刪除已合併的本機 issue branch。清理未完整成功時保留 GitHub issue 開啟並回報實際狀態。
 5. 前述步驟全數成功，且符合上述「人工確認」條件時關閉 GitHub issue。回報最終受驗 SHA、
    合併結果 SHA、push、驗證、文件變更、清理、issue 狀態與待確認項目。
 
@@ -59,12 +70,12 @@ branch 之前）停止，一次列明具體動作及已知 CI／部署效果請�
 3. 合併由指定合併者執行；使用者要求代為合併時，該要求即授權這次合併。合併前核對 PR head
    仍等於最終受驗 SHA，依專案規則或 repo 既有慣例選合併方式，刪除 branch 留到第 4 步。
    合併後 fetch，核對 PR 已合併且合併結果包含受驗成果：merge commit 以 ancestry 核對，
-   squash／rebase 以內容差異核對。在合併後的預設 branch 執行適用驗證，把 PR 連結、合併
+   squash／rebase 以內容差異核對。依上述「合併後驗證」驗證，把 PR 連結、合併
    結果 SHA 與驗證結果記入 issue；受驗內容有變更時，依 SKILL.md 第 4 節補驗後才清理。
 4. PR 已合併並完成第 3 步的驗證後，依序清理；清理未完整成功時保留 GitHub issue 開啟並
    回報實際狀態。
    1. 本機預設 branch 乾淨時，以 fast-forward 更新到合併結果。
-   2. issue worktree 乾淨且符合上述「證據」條件時移除。
+   2. 依上述「移除 worktree」移除 issue worktree。
    3. 安全刪除本機 issue branch；squash／rebase 合併使安全刪除被拒時，保留 branch 並請
       使用者決定。
    4. 刪除遠端 issue branch；repo 設定合併後自動刪除時，只核對已刪除。
