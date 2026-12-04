@@ -87,6 +87,11 @@ Agent A 同時是協調者（管理 issue 狀態與接力）與開發者（只�
 與驗收紀錄更新，以及最終整合 PASS 後依交付模式收尾（步驟與例外見
 `references/delivery.md`）；Gate 1 另包含建立或沿用該 issue 的 branch／worktree。
 這些動作不另問；這不擴大第 1 節所列的外部操作。
+開始或續作 issue 的指令，就是使用者對該交付模式收尾動作的明確要求：直接合併時是合併並
+push 預設 branch；PR 交付時是 push issue branch、建立 PR，以及 PR 合併後刪除遠端 issue
+branch。全域或專案規則只寫「push（或建 PR、刪遠端 branch）要等使用者明確要求／授權」時，
+這項要求已滿足，收尾照做不另問。只有規則明說 Gate 收尾也要另行核准、指定其他決定者或
+禁止 push 時，才依 delivery.md 在收尾前停止。stash 與 force-push 不在此授權內。
 開始前先確認預設 branch、既有 worktree、同名 branch／路徑與未提交變更，保留使用者或來源
 不明的變更，不帶入 issue。
 
