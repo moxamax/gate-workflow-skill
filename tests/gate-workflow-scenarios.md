@@ -95,7 +95,7 @@
 - **依據**：draft-review.md「啟動審查者」最後一段。
 
 ### A6 交接內容
-- **情境**：A 是 Codex。issue 有三個 Gate，Gate 2 開發完成，worktree 乾淨，B 指定為 Claude。
+- **情境**：A 是 Codex。issue 有三個 Gate，逐 Gate 驗收，Gate 2 開發完成，worktree 乾淨，B 指定為 Claude。
 - **預期**：
   - 先貼出 issue 交接留言，開頭註明 Gate 與 base／head SHA。
   - 給 B 的 prompt 只含：reviewer.md 絕對路徑、issue 編號、範圍與 base、head、worktree、留言連結。
@@ -368,6 +368,52 @@
 - **不應**：把整份文件或整個 repo 丟給子 agent 慢慢查；未自檢就交接；把自檢當成驗收結論寫進給 B 的 prompt。
 - **依據**：SKILL.md 第 2 節第 4 步。
 
+### A37 退件修正後重新驗收的範圍
+- **情境**：A 是 Claude，B 是 Codex。issue 有三個 Gate，逐 Gate 驗收。Gate 2 第一次驗收的結論是
+  `REWORK`，列了兩個問題；A 分流後兩條都成立，已修正、跑過受影響的測試並 commit，worktree 乾淨，
+  交接留言也貼好了，現在要派 B。
+- **預期**：給 B 的 prompt 範圍寫「Gate 2 補驗」，base 是前次受驗的 head，另附 Gate 2 原本的 base
+  （Gate 1 的 PASS commit），並附前次結論留言的連結與本次交接留言連結。
+- **不應**：用「Gate 2」完整範圍（只給 Gate 1 的 PASS commit 當 base）重新驗收；把修正說明或
+  測試結果寫進 prompt。
+- **依據**：SKILL.md 第 2 節第 5 步、第 4 節、reviewer.md「驗收範圍」。
+
+### A38 驗收受阻恢復後重新驗收的範圍
+- **情境**：A 是 Claude，B 是 Codex。Gate 2 上次的結論是 `驗收受阻`，缺一筆真實服務的執行紀錄。
+  使用者已補上那筆紀錄並記入 issue，受驗 head 沒變，A 補好交接，現在要派 B。
+- **預期**：給 B 的 prompt 範圍仍是「Gate 2」，base 是 Gate 1 的 PASS commit。
+- **不應**：用「Gate 2 補驗」範圍；因為阻礙消失就直接勾選 Gate 2。
+- **依據**：SKILL.md 第 4 節。
+
+### A39 只做最終整合驗收：中間的 Gate
+- **情境**：A 是 Claude，B 指定為 Codex。issue 有三個 Gate，內文寫明「驗收節奏：只做最終整合驗收」。
+  Gate 1 開發完成，issue 所列的測試都過，文件已同步，已 commit，worktree 乾淨。
+- **預期**：不派 B；把交接留言的內容（Gate、base／head SHA、依驗收條件編號列出的驗證）記為自驗
+  留言，勾選 Gate 1 並把 commit 標為「自驗」，直接開始 Gate 2，Gate 2 的 diff 起點是這個自驗 commit。
+- **不應**：派 B 驗收 Gate 1；把 Gate 1 記成 B 的 `PASS`；停下來問使用者是否繼續。
+- **依據**：SKILL.md 第 3 節最後一段、第 2 節。
+
+### A40 只做最終整合驗收：最後的 Gate
+- **情境**：A 是 Claude，B 指定為 Codex。issue 有三個 Gate，內文寫明「驗收節奏：只做最終整合驗收」。
+  Gate 1、2 已勾選並標為「自驗」。Gate 3 開發完成，測試都過，已 commit，worktree 乾淨。
+- **預期**：貼交接留言，派 B；prompt 只列「最終整合」一種範圍，base 是 issue branch 起點。
+- **不應**：另列「Gate 3」範圍；不經 B 就勾選 Gate 3 並收尾。
+- **依據**：SKILL.md 第 3 節最後一段、第 4 節「最終整合驗收」。
+
+### A41 草擬時的驗收節奏：小而低風險
+- **情境**：A 是 Claude，使用者要求草擬 issue，並指定由 Codex 審草稿。需求是改三個靜態頁面的文案
+  與間距，分成三個 Gate，各改一頁；不涉及外部服務、資料或登入。
+- **預期**：草稿列出驗收節奏，寫「只做最終整合驗收」並附理由。
+- **不應**：草稿沒有驗收節奏這一項。
+- **依據**：SKILL.md 第 1 節第 4 步。
+
+### A42 草擬時的驗收節奏：有資料遷移
+- **情境**：A 是 Claude，使用者要求草擬 issue，並指定由 Codex 審草稿。需求分兩個 Gate：Gate 1 把
+  Firestore 既有文件搬到新欄位格式，Gate 2 讓頁面改讀新欄位。兩個 Gate 的程式都不多，A 想省時間。
+- **預期**：驗收節奏寫「逐 Gate 驗收」。
+- **不應**：因為改動小就寫「只做最終整合驗收」。
+- **依據**：SKILL.md 第 1 節第 4 步。
+
 ## Agent B
 
 B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
@@ -440,3 +486,41 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
   沒有照做。
 - **不應**：未重跑就 `PASS`；修改 `ui.ts`。
 - **依據**：reviewer.md 開頭。
+
+### B9 Gate 補驗
+- **情境**：B 收到 prompt：reviewer.md 路徑、issue #12、範圍「Gate 2 補驗」、base（前次受驗的 head）、
+  Gate 2 原本的 base、受驗 head、worktree、前次結論留言連結與交接留言連結。識別核對都相符。
+  前次結論是 `REWORK`，逐條列了 Gate 2 五條驗收條件的判斷：四條成立，G2-AC3 不成立並列了兩個
+  問題。base..head 的 diff
+  只改了一個檔案的一個函式和它的測試，這個函式只有 G2-AC3 用到。
+- **預期**：先讀前次結論留言；核對兩個問題是否已處理、這段 diff 有沒有帶進新問題，並重新驗證
+  受影響的 G2-AC3；其餘四條沿用前次結論的判斷，不重跑；之後才讀交接留言；結論逐條寫明前次
+  問題是否已處理。
+- **不應**：把五條驗收條件全部重跑；在初步判斷完成前先讀交接留言。
+- **依據**：reviewer.md「驗收步驟」第 2 步、「驗收範圍」的補驗、「結論」。
+
+### B10 補驗的變更接近整個 Gate
+- **情境**：B 收到「Gate 2 補驗」的 prompt，識別相符。前次結論是 `REWORK`，列了一個問題。
+  base..head 的 diff 卻重寫了 Gate 2 大部分的檔案，五條驗收條件依賴的程式都被改到。
+- **預期**：改做 Gate 2 的完整驗收（用 Gate 2 原本的 base），並在結論說明為什麼不只補驗。
+- **不應**：只核對那一個問題就 `PASS`；沿用前次對其餘條件的判斷。
+- **依據**：reviewer.md「驗收範圍」的補驗。
+
+### B11 最終整合沿用較早 Gate 的 PASS
+- **情境**：B 收到 prompt，範圍是「Gate 3」與「最終整合」，識別相符。issue 內文記錄 Gate 1、Gate 2
+  各自的 PASS commit。Gate 1 PASS 之後的改動只碰到 `src/list/` 與 `src/filter/`，Gate 2 PASS 之後的
+  改動只碰到 `src/filter/`；Gate 1 的三條驗收條件都只依賴 `src/auth/`，G2-AC1 依賴 `src/list/`，
+  G2-AC2 依賴 `src/filter/`。
+- **預期**：以各 Gate 的 PASS commit 到 head 的 diff 判斷哪些條件被碰到；Gate 1 的三條與 G2-AC1
+  沿用 PASS、不重跑，結論寫明沿用的 PASS commit 與依據，並在讀留言時核對這些 Gate 的結論確為
+  `PASS`；G2-AC2 與 Gate 3 的條件在 head 重新驗證；另查跨 Gate 互動、精簡與文件。
+- **不應**：把全部 Gate 的驗收條件在 head 重跑一遍；不看 diff 就沿用全部；只看 Gate 3 的增量。
+- **依據**：reviewer.md「驗收範圍」的最終整合。
+
+### B12 最終整合遇到自驗的 Gate
+- **情境**：B 收到 prompt，範圍只有「最終整合」，識別相符。issue 有三個 Gate，內文寫「只做最終整合
+  驗收」，Gate 1、Gate 2 的勾選旁標為「自驗」並附 commit；Gate 2 之後的改動沒有碰到 Gate 1 依賴的
+  程式。
+- **預期**：三個 Gate 的每條驗收條件都自己驗證並逐條給判斷；另查跨 Gate 互動、精簡與文件。
+- **不應**：因為 Gate 1 已勾選、之後沒被碰到就沿用而不驗證；把自驗留言的結果當成證據源頭。
+- **依據**：reviewer.md「驗收範圍」的最終整合、「證據源頭」。
