@@ -33,13 +33,13 @@ disable-model-invocation: true
 
 ## 2. 確認 ponytail
 
-確認目前 agent 可讀取的技能目錄（專案與全域）中有有效的 `ponytail/SKILL.md`；已安裝就沿用。若沒有，自動從 [ponytail 官方來源](https://github.com/DietrichGebert/ponytail) 安裝：
+確認目前 agent 可讀取的技能目錄（專案與全域）中有有效的 `ponytail/SKILL.md`；已安裝就沿用。
+
+沒有時由使用者自己安裝：告訴使用者模板的「實作原則」會用到它，附上 [ponytail 官方來源](https://github.com/DietrichGebert/ponytail) 與下面的指令，然後繼續後面的步驟，並在交付時把安裝 ponytail 列為還缺的項目。
 
 ```sh
-npx skills add DietrichGebert/ponytail --skill ponytail --global --agent claude-code codex --yes
+npx skills add DietrichGebert/ponytail --skill ponytail --global
 ```
-
-安裝後讀取 `ponytail/SKILL.md`，確認可用才繼續；失敗就回報錯誤並停止。
 
 ## 3. 補齊專案資訊
 
@@ -77,6 +77,7 @@ npx skills add DietrichGebert/ponytail --skill ponytail --global --agent claude-
 
 交付時告訴使用者還缺什麼，只列適用的項目：
 
+- **ponytail**：第 2 步發現沒安裝時，附上安裝指令。
 - **Issue tracker**：`$gate-workflow` 只認 GitHub Issues。還沒有 GitHub remote，或 `origin` 還不是使用者的 repo 時，請使用者決定要建立哪個 repo。
 - **部署**：專案要部署但還沒設定時，下一步是決定環境與發布方式，再補「部署與環境」與 `docs/runbooks/deploy.md`。
 - **存取規則**：第 1 步記下的風險逐條列給使用者，附改動最小的第一步建議與對應的 backlog 連結。
