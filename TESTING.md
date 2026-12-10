@@ -13,11 +13,11 @@ python3 scripts/check_skills.py
 - 每個 `skills/*/SKILL.md` 的 frontmatter 有 `name`（須等於目錄名稱）與 `description`。
 - SKILL.md body 不超過 24,000 bytes（Antigravity 的上限）。超過時，把只有部分情況需要的
   細節移到 `references/`，並在主檔寫明何時讀取。
-- 所有 Markdown 的相對連結都指向存在的檔案。
+- 所有 Markdown 的相對連結都指向存在的檔案。`templates/` 內的檔案除外：它們的連結以目標專案為基準。
 
 ## 情境測試
 
-[情境](tests/gate-workflow-scenarios.md)用來檢查不帶脈絡的 agent 讀完 skill 後，在各種狀態下的
+[gate-workflow 的情境](tests/gate-workflow-scenarios.md)用來檢查不帶脈絡的 agent 讀完 skill 後，在各種狀態下的
 下一步是否符合預期。每則情境都開一個新 session 或 subagent，只給它 skill 檔案與這一則情境；
 不要附上修改 skill 時的討論。
 
@@ -31,6 +31,10 @@ Agent A 情境的 prompt：
 ```
 
 Agent B 情境改成只讀 `references/reviewer.md`，身分是 Agent B。
+
+[new-project 的情境](tests/new-project-scenarios.md)（N 開頭）用同一份 prompt，身分改成「使用者
+剛以 `/new-project` 叫用的 agent」，可讀的檔案是 `skills/new-project/` 的 SKILL.md 與它指示讀的
+references、templates。
 
 判定方式：回答包含所有「預期」動作，且沒有任何「不應」動作，才算通過。行為會因 agent
 類型而不同，所以用實際擔任 A 與 B 的 agent 類型分別跑。修改某一段規則時，至少重跑以該段
@@ -59,3 +63,4 @@ Agent B 情境改成只讀 `references/reviewer.md`，身分是 Agent B。
 | 2026-12-04 | `feat/lighter-defaults` 的工作區（base `15d330e`） | Claude（Claude Code 2.1.335，`claude -p --allowedTools Read -- "<prompt>"`，headless）；Codex（codex-cli 0.174.0，`codex exec -s read-only`，逐一跑） | A4、A5、A5b、A5h、A6、A39–A43 | Claude 10/10；Codex 9/10 通過、A6 有疑義 | 預設調輕（Kai 要求，起因是 moneybook 的 AGENTS.md 寫不套軍規式流程）：驗收節奏預設「只做最終整合驗收」，有 Gate 涉及外部操作、資料遷移、安全或核心流程，或專案、使用者要求時才逐 Gate 驗收；只有一個 Gate 的草稿略過審查並寫明；拿掉交接前的文件自檢（文件一致性由 B 核對）。專案指令可調整驗收節奏與草稿審查。A5 預期改為略過，A5b 改成單一 Gate 但使用者要求審查，A39 改成內文沒寫節奏，A41 改成預設；新增 A5h（多 Gate 沒指定審查者先問）、A43（專案要求每張草稿送審）；刪除 A32（文件自檢）。A7、A18b、A19、A23、A31 的情境補上「逐 Gate 驗收」，未重跑。Codex 的 A6 仍沒寫到留言「開頭」註明 SHA（與前幾輪相同）。`claude -p` 的 prompt 要放在 `--` 之後，否則會被當成 `--allowedTools` 的值。評分由主 session 讀原文對照。新預設尚未在真實 issue 實跑。 |
 | 2026-12-04 | `feat/human-checks-dont-block` 的工作區（base `f4d334f`） | Claude（`claude -p --allowedTools Read -- "<prompt>"`，headless）；Codex（codex-cli 0.174.0，`codex exec -s read-only`，逐一跑）；Antigravity（agy 1.5.23，`agy --mode plan --sandbox -p`） | B3、B13 | Claude 2/2、Codex 2/2、Antigravity 2/2 通過 | 人工確認不擋驗收（Kai 決定，起因是 moneybook #127 停下來等人）：issue 內文「人工確認」checkbox 的項目不由 B 判定，B 不因它回報驗收受阻，結論另列「待人工確認」；沒列進那一組、只能由人看真值的條件仍回報驗收受阻。reviewer.md 原本與 delivery.md「未勾選時其餘收尾照常」互相抵觸。新增 B13。評分由主 session 讀原文對照。尚未在真實 issue 實跑。 |
 | 2026-12-04 | `feat/conflicting-criteria-stop` 的工作區（base `97017eb`） | Claude（`claude -p --allowedTools Read -- "<prompt>"`，headless）；Codex（codex-cli 0.174.0，`codex exec -s read-only`，逐一跑） | A1、A19、A44 | Claude 3/3、Codex 3/3 通過 | 開發中發現兩條核准條件無法同時滿足時，交接前停止請使用者決定並寫回內文（起因是 moneybook #140：Claude A 把衝突寫進交接留言的「issue 沒列的改動」交給 B，Codex B 照字面 `REWORK`，Kai 改驗收條件後補驗 PASS）。新增 A44。對照：用修改前的 SKILL.md 跑 A44（Claude）也會停下來問，所以這則情境分不出新舊版本；真實 issue 裡衝突沒有寫得這麼明白，新規則改由明文支撐這個行為。評分由主 session 讀原文對照。尚未在真實 issue 實跑。 |
+| 2026-12-10 | `feat/new-project-skill` 的工作區（base `566df84`） | Claude Fable 5.2 subagent（Claude Code 的 Agent tool，general-purpose，只給 skill 路徑與情境） | N1、N2、N3 | 3/3 通過 | `new-project` 從 `moxamax/new-project-skill` 搬進本 repo（Kai 要求只維護一套；兩個技能仍分開叫用），並依 moneybook、kz-wedding 的現況更新：拿掉已封存的 `setup-matt-pocock-skills` 交棒與 `docs/agents/`；`AGENTS.md` 第一句改成填「誰在用、是否對外」；新增「部署與環境」段與 push 觸發部署的盤點；`origin` 是別人的 repo 時先問；確認 `.gitignore` 忽略 `tmp/`；不寫註解；PRD 改成只寫範圍、不做的事、限制與取捨（同 moneybook）；交付時指到 sui 安裝流程。新增 N1–N3。靜態檢查略過 `templates/` 的連結。N2 指出既有 workflow 是 push 就上 production 時，模板「正式環境只在 Kai 要求發布時部署」會對不上（agent 有停下來問），已把該行改成填空，未重跑。評分由主 session 讀原文對照。只測 Claude，Codex 未測；尚未在真實專案實跑。 |

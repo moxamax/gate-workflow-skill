@@ -5,6 +5,7 @@
 | Skill | 用途 |
 | --- | --- |
 | `gate-workflow` | 以人工核准編排垂直切片 issue、Gate worktree、開發、獨立驗收、返工與合併／PR 交付。 |
+| `new-project` | 建立新 repo 的 `AGENTS.md`、`CLAUDE.md` 連結與 `docs/README.md`，或重整既有、剛匯入專案的 agent 指令與文件。只能手動叫用。 |
 
 ## 安裝
 
@@ -16,10 +17,19 @@ npx skills add moxamax/gate-workflow-skill --skill gate-workflow --global
 
 安裝程式會詢問目標 agent；選擇實際使用的 Codex、Claude Code 或其他相容 agent 即可。
 
+`new-project` 另外安裝：
+
+```sh
+npx skills add moxamax/gate-workflow-skill --skill new-project --global --agent claude-code codex --yes
+```
+
+`--agent` 要同時列 `codex`，`~/.claude/skills/new-project` 才會是指向 `~/.agents/skills/new-project/` 的連結；只列 `claude-code` 時，檔案會直接複製進 `~/.claude/skills/`。
+
 ## 更新與確認
 
 ```sh
 npx skills update gate-workflow --global
+npx skills update new-project --global
 ```
 
 確認安裝狀態：
@@ -56,6 +66,20 @@ npx skills list --global
   情況，以及 PR 交付後待合併。多張 issue 時，任何一張停下來，後面的就不開始。
 - **只有你能做**：issue 內文「人工確認」的項目。沒勾完時其餘收尾照做，issue 保持開啟。
 
+### new-project
+
+只能由使用者明確叫用：Claude Code 輸入 `/new-project`，Codex 輸入 `$new-project`。新專案與從
+GitHub 匯入的專案都用它；它寫的 `AGENTS.md` 把 issue 與 Gate 交給 `gate-workflow`，兩個技能在
+同一個 repo 一起改，規則才不會對不上。規則以
+[`skills/new-project/SKILL.md`](skills/new-project/SKILL.md) 為準。使用者會遇到的事：
+
+- **會問你**：誰在用、是否對外（例如 SaaS）；`origin` 是別人的 repo 時要用哪個自己的 repo；
+  查不到的部署與環境。
+- **會寫**：`AGENTS.md`（含「部署與環境」：push 預設 branch 會部署到哪裡）、`CLAUDE.md` 連結、
+  `docs/README.md`，並確認 `.gitignore` 忽略 `tmp/`。完成後 commit，不 push。
+- **PRD**：只寫範圍、不做的事、限制與取捨；行為以 code 與測試為準。還沒有內容時不建。
+- **不做**：不搭技術棧、不設定部署、不安裝 sui；這些列為交付時的下一步。
+
 ## Repository 結構
 
 ```text
@@ -69,8 +93,16 @@ skills/
         ├── orca.md
         ├── queue.md
         └── delivery.md
+└── new-project/
+    ├── SKILL.md
+    ├── agents/openai.yaml
+    ├── references/reorganize-existing.md
+    └── templates/
+        ├── AGENTS.md
+        └── docs-README.md
 scripts/check_skills.py           # 靜態檢查
 tests/gate-workflow-scenarios.md  # 情境測試
+tests/new-project-scenarios.md    # 情境測試
 TESTING.md                        # 測試方式與實測紀錄
 ```
 

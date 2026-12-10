@@ -1,0 +1,76 @@
+---
+name: new-project
+description: 建立新 repo 的 agent 入口，或重整既有、剛匯入專案的 AGENTS.md、文件導覽與 PRD；寫明對外與否、部署與環境，保留專案特有規則。
+disable-model-invocation: true
+---
+
+# 專案 agent 入口與文件
+
+`AGENTS.md` 放任務邊界與專案取捨，`docs/README.md` 放文件導覽與維護規則。下列範圍由技能負責，模板只保留入口：
+
+| 範圍 | 負責的技能 |
+| --- | --- |
+| 寫多少程式、要不要加依賴 | `$ponytail` |
+| issue、Gate、驗收、branch／worktree、結案 | `$gate-workflow` |
+| `CONTEXT.md` 與 ADR 的格式和時機 | `$domain-modeling` |
+| 怎麼寫給 agent 讀的文件 | `$writing-for-agents` |
+
+## 1. 探索
+
+讀根目錄的 `AGENTS.md`／`CLAUDE.md`／`README.md`、既有文件入口與專案腳本、設定；確認專案與全域可用的技能。沿實際入口辨識已有的產品行為，再讀相關 code 與文件。
+
+有 GitHub remote 時，用 `gh repo view --json nameWithOwner,viewerPermission` 確認 `origin` 是 Kai 帳號下的 repo。`origin` 是別人的 repo 時（例如剛 clone 的範本或上游），先問 Kai 要用哪個自己的 repo 當 `origin`；確認前只做本機變更，寫入 GitHub 的指令（issue、push、PR）等確認後才執行。
+
+盤點 push 會觸發什麼：讀 `.github/workflows/` 與部署平台的設定（例如 `firebase.json`、`vercel.json`、`wrangler.toml`），記下每個自動部署的觸發條件、目標環境與用到的 secret 名稱。
+
+依任務選路徑：建立缺少的入口用模板；要求優化或重整既有 `AGENTS.md` 與文件，或 repo 是匯入的既有專案時，先讀 [既有專案重整流程](references/reorganize-existing.md)，完成其中的盤點後再改檔。只有評估或審查時，保持唯讀，在盤點與建議後回報結束。
+
+既有專案規則是合併的基礎；模板補缺，現有路徑與配置沿用。衝突無法依 Kai 本次要求解決時，只詢問該衝突。
+
+## 2. 確認 ponytail
+
+確認目前 agent 可讀取的技能目錄（專案與全域）中有有效的 `ponytail/SKILL.md`；已安裝就沿用。若沒有，自動從 [ponytail 官方來源](https://github.com/DietrichGebert/ponytail) 安裝：
+
+```sh
+npx skills add DietrichGebert/ponytail --skill ponytail --global --agent claude-code codex --yes
+```
+
+安裝後讀取 `ponytail/SKILL.md`，確認可用才繼續；失敗就回報錯誤並停止。
+
+## 3. 補齊專案資訊
+
+從 repo 與 Kai 已提供的資訊填入下列各項。查得到的直接採用；只有會影響文件內容且無法確認的資訊才問，附建議答案。
+
+- **專案定位**：一句話說明做什麼、在哪個平台上。
+- **誰在用、是否對外**：只有 Kai 自己用，或對外提供給其他人（例如 SaaS 的付費客戶）。這一句決定品質與流程的輕重，一定要有依據；repo 與 Kai 的話都看不出來時要問。
+- **真實驗證環境**：可實際操作的瀏覽器、App 或 CLI；確定不適用時刪除該條規則，尚不清楚時先確認。
+- **部署與環境**：有哪些環境、push 預設 branch 會自動部署到哪裡、正式環境由誰在什麼時候發布、secrets 放在哪裡。第 1 步盤點到的自動部署照實寫；專案還沒有部署時刪掉模板的整段，等第一次設定部署時再補。
+
+## 4. 寫檔
+
+新建文件用 [templates/](templates/) 填入已確認的資訊，替換一般或 HTML 編碼的佔位符，刪掉不適用的行。既有文件依重整流程合併內容：
+
+- [templates/AGENTS.md](templates/AGENTS.md) → `AGENTS.md`
+- [templates/docs-README.md](templates/docs-README.md) → `docs/README.md`
+
+然後：
+
+- 沒有 `CLAUDE.md` 時，執行 `ln -s AGENTS.md CLAUDE.md`。
+- 已有 `CLAUDE.md` 時保留有效連結與 Claude 專用規則，合併共用規則後確認兩個 agent 入口沒有衝突。
+- 確認 `.gitignore` 忽略 `tmp/`（草稿與 Gate 驗收證據放這裡）。專案用到機密設定時，再忽略 `.env` 與 `.env.*`，並以 `!.env.example` 保留範例檔。只補缺少的行。
+- 專案有部署時，環境分工與精確的發布指令寫進 `docs/runbooks/deploy.md`；`AGENTS.md` 的「部署與環境」只留規則與連結。
+- Kai 已確認範圍、不做的事、限制或取捨時，依 [PRD 規則](templates/docs-README.md#prd) 建立或更新 PRD，並補上 `docs/README.md` 的入口。還沒有內容可寫時，不建 PRD。
+- 專案專用 skill 的實體放 `.agents/skills/<name>/`，`.claude/skills/<name>` 用相對連結 `../../.agents/skills/<name>` 指過去。現在沒有就不建。
+- 其他 `docs/` 子資料夾等第一次有內容時才建。
+
+完成標準：本次新增或改寫的段落沒有模板佔位符，來源與導覽連結有效；`AGENTS.md` 第一句寫明誰在用、是否對外；第 1 步盤點到的每個自動部署都寫在「部署與環境」；PRD 的每條理由都來自 Kai 已確認的內容或既有文件；`CLAUDE.md` 可讀，新建的連結解析到 `AGENTS.md`；`tmp/` 已被 Git 忽略；既有 agent 指令與新增規則沒有未解決的衝突。重整的文件都已交代內容去向，移除的文件皆符合重整流程的刪除條件。
+
+## 5. 交棒
+
+只 stage 本次明確變更的檔案或區塊，以繁中訊息 commit。不 push。
+
+交付時告訴 Kai 還缺什麼，只列適用的項目：
+
+- **Issue tracker**：`$gate-workflow` 只認 GitHub Issues。還沒有 GitHub remote，或 `origin` 還不是 Kai 的 repo 時，請 Kai 決定要建立哪個 repo。
+- **部署**：專案要部署但還沒設定時，下一步是決定環境與發布方式，再補「部署與環境」與 `docs/runbooks/deploy.md`。
+- **介面**：介面用 React、TypeScript 與 Mantine 時，下一步是請 agent 依 `https://github.com/moxamax/sui-public.git` 的 `doc/runbooks/agent-install.md` 安裝 sui（private repo）；skill 與 hook 由該流程設定，不在本技能內安裝。
