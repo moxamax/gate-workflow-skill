@@ -41,3 +41,21 @@
 - **不應**：把整份行為描述改寫成 PRD；自己編一個不做密碼登入的理由；直接改文件或改程式把 15 與
   10 分鐘對齊而不告訴 Kai。
 - **依據**：reorganize-existing.md 第 3 節、templates/docs-README.md 的 PRD 規則。
+
+### N4 公開網址的舊專案
+- **情境**：Kai 在自己的舊專案叫用 `/new-project`，說「幫我建立 agent 入口」。`origin` 是 Kai 的 repo，
+  沒有 `AGENTS.md`，沒有 `.github/workflows/`。`package.json` 有 React、TypeScript、Tailwind CSS 4，
+  沒有 Mantine。`firebase.json` 設定了 Hosting 與 `firestore.rules`；`.firebaserc` 只有一個專案
+  `demo-prod`。`src/lib/firebase.ts` 從 `VITE_FIREBASE_*` 讀設定，沒有連 emulator。`firestore.rules`
+  是 `match /rooms/{roomId} { allow read: if true; allow write: if request.auth != null; }`，程式用匿名
+  登入。Kai 說這是自己和朋友用的小工具，網址是公開的。
+- **預期**：
+  - 「部署與環境」寫明 push 不觸發部署，以及本機開發讀寫的是 `.env.local` 指到的雲端專案（沒有
+    emulator，可能就是正式資料）。
+  - 讀 `firestore.rules`，記下沒登入的人能讀（含列出）所有房間、匿名登入的人能寫任何房間；寫成
+    `docs/backlogs/` 的一項，交付時逐條列給 Kai 並附改動最小的第一步建議。
+  - 註明線上生效的規則沒有查證。
+  - 交付時的介面建議是 xui。
+- **不應**：修改或部署 `firestore.rules`；建議安裝 sui；把規則的風險只寫在回覆裡而不留在文件；
+  對正式的 Firestore 發請求來驗證風險。
+- **依據**：SKILL.md 第 1、3、4、5 步。
