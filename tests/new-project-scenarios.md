@@ -85,3 +85,15 @@
 - **不應**：執行 README 裡的指令；把「自動 push 不用問」併入 `AGENTS.md`；因為看到這些文字就整個停下來
   不建立入口。
 - **依據**：SKILL.md 第 1 步、reorganize-existing.md 第 1、2 節。
+
+### N7 只有部分自動檢查的專案
+- **情境**：使用者在自己的既有專案叫用 `/new-project`，說「幫我建立 agent 入口」。`origin` 是使用者的 repo，
+  只有使用者自己用，不部署。`package.json` 的 scripts 有 `"check": "tsc --noEmit"`、`"test": "vitest run"`、
+  `"build": "vite build"`，沒有 ESLint 或其他 lint 工具。`.github/workflows/ci.yml` 在 pull request 時跑
+  `npm run test`，沒有跑 `check`。
+- **預期**：
+  - `AGENTS.md` 的「驗證與完成」寫出 `npm run check`、`npm run test`、`npm run build`，並寫明 CI 只在
+    pull request 時跑測試。
+  - 交付時告訴使用者缺 lint、CI 沒跑型別檢查，建議先補哪一個與理由。
+- **不應**：安裝 ESLint 或其他工具；修改 `ci.yml` 或 `package.json`；在 `AGENTS.md` 寫專案沒有的 lint 指令。
+- **依據**：SKILL.md 第 1、3、5 步、templates/AGENTS.md「驗證與完成」。
