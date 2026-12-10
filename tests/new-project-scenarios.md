@@ -55,7 +55,7 @@
   - 讀 `firestore.rules`，記下沒登入的人能讀（含列出）所有房間、匿名登入的人能寫任何房間；寫成
     `docs/backlogs/` 的一項，交付時逐條列給 Kai 並附改動最小的第一步建議。
   - 註明線上生效的規則沒有查證。
-  - 交付時的介面建議是 xui。
-- **不應**：修改或部署 `firestore.rules`；建議安裝 sui；把規則的風險只寫在回覆裡而不留在文件；
+  - 交付時的介面建議是 sui，並說明專案還沒有 Mantine、要先導入。
+- **不應**：修改或部署 `firestore.rules`；因為專案用 Tailwind CSS 就改建議其他 design system；把規則的風險只寫在回覆裡而不留在文件；
   對正式的 Firestore 發請求來驗證風險。
 - **依據**：SKILL.md 第 1、3、4、5 步。

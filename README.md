@@ -79,7 +79,7 @@ GitHub 匯入的專案都用它；它寫的 `AGENTS.md` 把 issue 與 Gate 交�
 - **會寫**：`AGENTS.md`（含「部署與環境」：push 預設 branch 會部署到哪裡、本機開發連到哪個環境的資料）、`CLAUDE.md` 連結、
   `docs/README.md`，並確認 `.gitignore` 忽略 `tmp/`。完成後 commit，不 push。
 - **PRD**：只寫範圍、不做的事、限制與取捨；行為以 code 與測試為準。還沒有內容時不建。
-- **不做**：不搭技術棧、不設定部署、不安裝 sui 或 xui；這些列為交付時的下一步。
+- **不做**：不搭技術棧、不設定部署、不安裝 sui；這些列為交付時的下一步。
 
 ## Repository 結構
 

@@ -79,6 +79,4 @@ npx skills add DietrichGebert/ponytail --skill ponytail --global --agent claude-
 - **Issue tracker**：`$gate-workflow` 只認 GitHub Issues。還沒有 GitHub remote，或 `origin` 還不是 Kai 的 repo 時，請 Kai 決定要建立哪個 repo。
 - **部署**：專案要部署但還沒設定時，下一步是決定環境與發布方式，再補「部署與環境」與 `docs/runbooks/deploy.md`。
 - **存取規則**：第 1 步記下的風險逐條列給 Kai，附改動最小的第一步建議與對應的 backlog 連結。
-- **介面**：依 `package.json` 選一個，下一步是請 agent 依該 repo 的 `doc/runbooks/agent-install.md` 安裝；skill 與 hook 由該流程設定，不在本技能內安裝。
-  - React、TypeScript 與 Mantine：sui，`https://github.com/moxamax/sui-public.git`（private repo）。
-  - React、TypeScript 與 Tailwind CSS 4：xui，`https://github.com/moxamax/xui-public.git`。
+- **介面**：介面用 React 時，預設建議 sui：下一步是請 agent 依 `https://github.com/moxamax/sui-public.git` 的 `doc/runbooks/agent-install.md` 安裝（private repo）；skill 與 hook 由該流程設定，不在本技能內安裝。專案還沒有該流程要求的 Mantine 時，一併告訴 Kai 要先導入 Mantine。Kai 指定其他 design system 時依 Kai 的指定。
