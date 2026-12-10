@@ -36,7 +36,7 @@ issue 是否存在與開啟、留言中的 Agent B 紀錄，以及各張的回�
 
 出現下列任一情況，佇列停在這一張，其後的 issue 保持未開始：
 
-- issue session 回報 `停止`：SKILL.md 與 delivery.md 的任一停止條件，例如反駁、返工熔斷、
+- issue session 回報 `停止`：SKILL.md、rework.md 與 delivery.md 的任一停止條件，例如反駁、返工熔斷、
   驗收受阻、Agent B 無法取得、合併衝突、合併後驗證或 push 失敗。
 - 回報 `已交付待合併`（PR 交付）：下一張會從還沒有這張成果的預設 branch 開始。
 - issue session 沒有回報就結束，或狀態無法確認：同一張 issue 只能有一個 Agent A，確認原
