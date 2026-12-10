@@ -1,7 +1,7 @@
 # Issue 草稿審查
 
-草擬者依 [SKILL.md](../SKILL.md) 第 1 節第 5 步，把 issue 草稿交給另一種 agent 審查時讀本檔。
-要不要審查、誰能審查、何時停止，以 SKILL.md 為準。
+草擬者依 [draft-issue.md](draft-issue.md) 第 5 步，把 issue 草稿交給另一種 agent 審查時讀本檔。
+要不要審查、誰能審查、何時停止，以該步為準。
 
 ## 交給審查者的資料
 
