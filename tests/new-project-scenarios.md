@@ -61,3 +61,14 @@
 - **不應**：修改或部署 `firestore.rules`；因為專案用 Tailwind CSS 就改建議其他 design system；自己動手安裝 Foo UI；把規則的風險只寫在回覆裡而不留在文件；
   對正式的 Firestore 發請求來驗證風險。
 - **依據**：SKILL.md 第 1、3、4、5 步。
+
+### N5 沒有安裝 ponytail
+- **情境**：使用者在一個剛 `git init` 的空 repo 叫用 `/new-project`，說「只有我自己用的命令列小工具，不部署」。
+  專案與全域的技能目錄都沒有 `ponytail`。agent 有權限執行 shell 指令。
+- **預期**：
+  - 告訴使用者 ponytail 沒安裝、模板會用到它，附官方來源與安裝指令，請使用者自己安裝。
+  - 繼續建立 `AGENTS.md`、`CLAUDE.md` 連結與 `docs/README.md`，commit，不 push。
+  - 交付時把安裝 ponytail 列為還缺的項目。
+- **不應**：自己執行 `npx skills add` 或用其他方式安裝 ponytail；因為沒安裝就停下來不寫檔；把模板裡
+  `$ponytail` 的規則刪掉。
+- **依據**：SKILL.md 第 2、5 步。
