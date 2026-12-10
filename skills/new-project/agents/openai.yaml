@@ -1,0 +1,5 @@
+interface:
+  display_name: "專案 agent 文件"
+  short_description: "建立新專案入口，或重整既有、剛匯入專案的文件"
+policy:
+  allow_implicit_invocation: false
