@@ -23,6 +23,10 @@ disable-model-invocation: true
 
 盤點 push 會觸發什麼：讀 `.github/workflows/` 與部署平台的設定（例如 `firebase.json`、`vercel.json`、`wrangler.toml`），記下每個自動部署的觸發條件、目標環境與用到的 secret 名稱。
 
+盤點本機開發連到哪裡：讀後端 client 的初始化、環境變數的讀取處與 emulator 設定，記下本機開發指令（例如 `npm run dev`）讀寫的是本機、emulator，還是哪個雲端環境的資料。
+
+專案對外，或有公開網址時，讀存取規則（例如 `firestore.rules`、資料庫的 row-level security policy、API 的授權檢查），逐條記下：沒登入的人能讀寫什麼、任何登入的人能讀寫什麼、登入的門檻（例如匿名登入等於沒有門檻）。只讀 repo 裡的規則；線上生效的版本沒查證時照實註明。
+
 依任務選路徑：建立缺少的入口用模板；要求優化或重整既有 `AGENTS.md` 與文件，或 repo 是匯入的既有專案時，先讀 [既有專案重整流程](references/reorganize-existing.md)，完成其中的盤點後再改檔。只有評估或審查時，保持唯讀，在盤點與建議後回報結束。
 
 既有專案規則是合併的基礎；模板補缺，現有路徑與配置沿用。衝突無法依 Kai 本次要求解決時，只詢問該衝突。
@@ -42,9 +46,9 @@ npx skills add DietrichGebert/ponytail --skill ponytail --global --agent claude-
 從 repo 與 Kai 已提供的資訊填入下列各項。查得到的直接採用；只有會影響文件內容且無法確認的資訊才問，附建議答案。
 
 - **專案定位**：一句話說明做什麼、在哪個平台上。
-- **誰在用、是否對外**：只有 Kai 自己用，或對外提供給其他人（例如 SaaS 的付費客戶）。這一句決定品質與流程的輕重，一定要有依據；repo 與 Kai 的話都看不出來時要問。
+- **誰在用、是否對外**：只有 Kai 自己用、Kai 與認識的人用（網址可能是公開的），或對外提供給其他人（例如 SaaS 的付費客戶）。這一句決定品質與流程的輕重，一定要有依據；repo 與 Kai 的話都看不出來時要問。
 - **真實驗證環境**：可實際操作的瀏覽器、App 或 CLI；確定不適用時刪除該條規則，尚不清楚時先確認。
-- **部署與環境**：有哪些環境、push 預設 branch 會自動部署到哪裡、正式環境由誰在什麼時候發布、secrets 放在哪裡。第 1 步盤點到的自動部署照實寫；專案還沒有部署時刪掉模板的整段，等第一次設定部署時再補。
+- **部署與環境**：有哪些環境、push 預設 branch 會自動部署到哪裡、正式環境由誰在什麼時候發布、本機開發讀寫哪個環境的資料、secrets 放在哪裡。第 1 步盤點到的自動部署與本機開發的連線對象照實寫；專案還沒有部署時刪掉模板的整段，等第一次設定部署時再補。
 
 ## 4. 寫檔
 
@@ -59,11 +63,12 @@ npx skills add DietrichGebert/ponytail --skill ponytail --global --agent claude-
 - 已有 `CLAUDE.md` 時保留有效連結與 Claude 專用規則，合併共用規則後確認兩個 agent 入口沒有衝突。
 - 確認 `.gitignore` 忽略 `tmp/`（草稿與 Gate 驗收證據放這裡）。專案用到機密設定時，再忽略 `.env` 與 `.env.*`，並以 `!.env.example` 保留範例檔。只補缺少的行。
 - 專案有部署時，環境分工與精確的發布指令寫進 `docs/runbooks/deploy.md`；`AGENTS.md` 的「部署與環境」只留規則與連結。
+- 第 1 步記下的存取規則風險，依 [Backlog 的格式](templates/docs-README.md#backlog) 一項一檔寫進 `docs/backlogs/`；暫不採用的原因寫「Kai 尚未決定」。規則檔本身維持原樣。
 - Kai 已確認範圍、不做的事、限制或取捨時，依 [PRD 規則](templates/docs-README.md#prd) 建立或更新 PRD，並補上 `docs/README.md` 的入口。還沒有內容可寫時，不建 PRD。
 - 專案專用 skill 的實體放 `.agents/skills/<name>/`，`.claude/skills/<name>` 用相對連結 `../../.agents/skills/<name>` 指過去。現在沒有就不建。
 - 其他 `docs/` 子資料夾等第一次有內容時才建。
 
-完成標準：本次新增或改寫的段落沒有模板佔位符，來源與導覽連結有效；`AGENTS.md` 第一句寫明誰在用、是否對外；第 1 步盤點到的每個自動部署都寫在「部署與環境」；PRD 的每條理由都來自 Kai 已確認的內容或既有文件；`CLAUDE.md` 可讀，新建的連結解析到 `AGENTS.md`；`tmp/` 已被 Git 忽略；既有 agent 指令與新增規則沒有未解決的衝突。重整的文件都已交代內容去向，移除的文件皆符合重整流程的刪除條件。
+完成標準：本次新增或改寫的段落沒有模板佔位符，來源與導覽連結有效；`AGENTS.md` 第一句寫明誰在用、是否對外；第 1 步盤點到的每個自動部署與本機開發的連線對象都寫在「部署與環境」；記下的每條存取規則風險都在 `docs/backlogs/` 有去處；PRD 的每條理由都來自 Kai 已確認的內容或既有文件；`CLAUDE.md` 可讀，新建的連結解析到 `AGENTS.md`；`tmp/` 已被 Git 忽略；既有 agent 指令與新增規則沒有未解決的衝突。重整的文件都已交代內容去向，移除的文件皆符合重整流程的刪除條件。
 
 ## 5. 交棒
 
@@ -73,4 +78,5 @@ npx skills add DietrichGebert/ponytail --skill ponytail --global --agent claude-
 
 - **Issue tracker**：`$gate-workflow` 只認 GitHub Issues。還沒有 GitHub remote，或 `origin` 還不是 Kai 的 repo 時，請 Kai 決定要建立哪個 repo。
 - **部署**：專案要部署但還沒設定時，下一步是決定環境與發布方式，再補「部署與環境」與 `docs/runbooks/deploy.md`。
-- **介面**：介面用 React、TypeScript 與 Mantine 時，下一步是請 agent 依 `https://github.com/moxamax/sui-public.git` 的 `doc/runbooks/agent-install.md` 安裝 sui（private repo）；skill 與 hook 由該流程設定，不在本技能內安裝。
+- **存取規則**：第 1 步記下的風險逐條列給 Kai，附改動最小的第一步建議與對應的 backlog 連結。
+- **介面**：介面用 React 時，預設建議 sui：下一步是請 agent 依 `https://github.com/moxamax/sui-public.git` 的 `doc/runbooks/agent-install.md` 安裝（private repo）；skill 與 hook 由該流程設定，不在本技能內安裝。專案還沒有該流程要求的 Mantine 時，一併告訴 Kai 要先導入 Mantine。Kai 指定其他 design system 時依 Kai 的指定。
