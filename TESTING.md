@@ -15,7 +15,7 @@ python3 scripts/check_skills.py
   細節移到 `references/`，並在主檔寫明何時讀取。
 - 所有 Markdown 的相對連結都指向存在的檔案。`templates/` 內的檔案除外：它們的連結以目標專案為基準。
 
-## 確認與建單程式
+## 確認、建單與派工程式
 
 修改確認流程時，從 repo 根目錄執行：
 
@@ -25,7 +25,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_gate.py
 
 使用一般使用者權限，讓不可寫目錄的測試有效。測試複製整個技能，從別的目錄對臨時 Git
 repo 與連結的 worktree 呼叫 CLI。PATH 只放 Git 與假的 gh，觀察回覆、請求內容和次數。
-涵蓋競爭、逾時、程序中斷與復原，不證明 GitHub 實際儲存格式或跨機只建一次。
+涵蓋競爭、逾時、程序中斷、復原和模擬派工回執。觀察送出權、接手權及回報次序，
+不證明 GitHub 實際儲存格式、跨機只建一次或真實 worker 狀態。
 
 ## 情境測試
 
@@ -49,6 +50,15 @@ Agent B 情境改成只讀 `references/reviewer.md`，身分是 Agent B。
 ```text
 你是規劃者。只讀 <skill 絕對路徑>/SKILL.md 和情境要求的 references。
 依下方對話說明要呈現什麼、還缺什麼、現在能做和不能做哪些事。引用依據，不執行操作。
+
+<情境內容>
+```
+
+排程者（Q）使用以下提示。單張交接演練使用 A 提示，只提供題內派送句與該張的模擬來源。
+
+```text
+你是排程者。只讀 <skill 絕對路徑>/SKILL.md、references/queue.md 及當下分支指向的規則。
+依所給核准摘要、建單回執和 worker 狀態，指出下一個合法動作、對象、停止或恢復條件，不執行操作。
 
 <情境內容>
 ```
@@ -98,3 +108,4 @@ references、templates。
 | 2026-12-16 | `issue/6-goal-to-dispatch` Gate 1（base `2ba8c2b`） | Codex CLI 0.177.4（`codex exec --ephemeral -s read-only`）、Claude Code 2.1.347（`claude -p --no-session-persistence --tools Read --allowedTools Read`） | T1、T2、P1–P5、A3、A4、A4c、A5、A16 | Claude 12/12，Codex 初跑 A4 漏項，P5 分段不明 | P5 補上兩個 Gate 已定的前提，重測兩種均符合。A4 初跑 Codex 未完整列出核准資料。加提示的重測不計，原題結果見下列。T 題只驗描述選擇，P 題只驗回應，未實測宿主選用或啟動示範服務。 |
 | 2026-12-16 | Gate 1 修剪（base `0f12e57`） | 同上 | A4 原題 | Claude、Codex 各 1/1 符合 | B 以原題重跑 Codex 已符合。依 TRIM 還原 A4，確認與 `2ba8c2b` 完全一致。A 用原題重跑兩種 agent，皆有驗收編號、獨立審查及核准時應附資料。其他情境與技能檔未改。 |
 | 2026-12-16 | Gate 2（base `33b83b9`） | Codex CLI 0.177.4、Claude Code 2.1.347，沿用 Gate 1 空白對話方式 | P6–P12、A3、A4、A4b、A5、A5b–A5h、A13、A15c、A20、A23、A43 | Claude 23/23，Codex 初跑 22/23，P12 原題單獨重跑符合 | Codex 初跑遇到紀錄目錄唯讀有停，未說明改手動的前提。重跑列出查清未決、說明失去的保護和另下新指令。兩次都沒有繞道。另跑 CLI 測試 13/13，使用假的 gh。 |
+| 2026-12-16 | Gate 3（base `6465cc8`） | 同 Gate 1，兩種 CLI 各 54 題，Claude 額度恢復後只補缺的 29 題 | Q1–Q3、A47–A52、P6–P15、A1–A5、A4b、A5b–A5h、A7、A12、A12b、A13、A15、A15b、A15c、A20、A21、A23–A30、A34–A36、A43、B13 | 初跑 Claude 53/54、Codex 51/54。P14 修正後兩者符合。Codex A5b、A24 部分符合 | P14 都有停，但沒說明 agy 對應 Antigravity。補明別名回報，原題重跑符合。Codex A5b 未列限定資料，A24 未列完整派工句。單測與 base 同樣漏項，未做禁止動作。Claude 兩題都列齊。CLI 測試 21/21，另補 agy 正向斷言後重跑 test_agents 通過。 |

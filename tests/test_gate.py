@@ -83,6 +83,7 @@ class GateTest(unittest.TestCase):
         self.git("init", "-q")
         self.git("remote", "add", "origin", "https://github.com/example/demo.git")
         self.draft = dict(summary="挑出待決定項目", preview="2", delivery="直接合併",
+                          cadence="最終整合驗收", push="不部署", exceptions="無",
                           permissions="不部署", roles={"A": "Codex"},
                           issues=[dict(title="顯示清單", body="G1-AC1  列出一項\r\n")])
 
@@ -336,3 +337,165 @@ class GateTest(unittest.TestCase):
         self.assertEqual(result["stop"], "receipt_mismatch")
         self.run_gate("recover", dict(plan=plan, draft=self.draft), ok=False)
         self.assertEqual(len(self.posts()), 1)
+
+    def start_draft(self):
+        return dict(self.draft, roles={"A": " Codex  CLI ", "B": "CLAUDE Code"},
+                    families={"A": "GPT", "B": "Claude"}, cadence="逐 Gate", push="不部署",
+                    exceptions="無")
+
+    def test_agents(self):
+        draft = self.start_draft()
+        for a, b in [(" ", "Claude"), ("Codex", "codex"), ("Claude Code", "claude"),
+                     ("agy", "Antigravity"), ("codex", "Claude 4"), ("x", "Claude"),
+                     ("Gemini CLI", "Gemini")]:
+            self.run_gate("show", dict(draft, roles={"A": a, "B": b}), ok=False)
+        agy = dict(draft, roles={"A": "Codex", "B": "agy"})
+        self.assertEqual(self.run_gate("show", agy)["roles"]["B"], "antigravity")
+        for family in ("", "unknown", "gpt", "GPT-5", "unlisted"):
+            self.run_gate("show", dict(agy, families={"A": "gpt", "B": family}), ok=False)
+        self.run_gate("show", dict(agy, families={"A": "gpt"}), ok=False)
+        self.run_gate("show", dict(draft, roles={"A": "Codex"}), ok=False)
+        plan = self.run_gate("show", draft)
+        self.assertEqual(plan["roles"], {"A": "codex", "B": "claude"})
+        self.assertEqual(plan["families"], {"A": "gpt", "B": "claude"})
+        self.assertEqual(plan["modes"], ["create", "start"])
+        for term in ("確認這版並派工", "逐 Gate", "不部署", "直接合併", "例外", "claude"):
+            self.assertIn(term, plan["summary"])
+        self.approve(plan)
+        self.run_gate("confirm", dict(plan=plan, mode="start", reply="other"), ok=False)
+        self.run_gate("dispatch", dict(plan=plan, issue=41), ok=False)
+        self.assertFalse(self.requests())
+
+    def prepared(self, mode="start"):
+        plan = self.run_gate("show", self.start_draft())
+        self.run_gate("confirm", dict(plan=plan, mode=mode, reply="answer-1"))
+        self.run_gate("step", dict(plan=plan))
+        self.targets = dict(roles=plan["roles"], families=plan["families"])
+        return dict(plan=plan, issue=41, targets=self.targets, source="env-1")
+
+    def change(self, **values):
+        original = json.loads(self.remote.read_text())[0]
+        self.remote.write_text(json.dumps([dict(original, **values)]))
+        return original
+
+    def test_dispatch(self):
+        data = self.prepared()
+        old = self.change(title="different")
+        self.run_gate("dispatch", data, ok=False)
+        self.change(**dict(old, labels=["help"], updatedAt="now"))
+        assigned = self.run_gate("dispatch", data)
+        self.assertTrue(assigned["send"])
+        self.assertFalse(self.run_gate("dispatch", data)["send"])
+        self.assertEqual(len(self.posts()), 1)
+        ticket = assigned["ticket"]
+        claim = dict(ticket=ticket, targets=self.targets, worker="worker-1", source="env-2")
+        for fields in (dict(title="x"), dict(body=old["body"] + " "), dict(state="closed")):
+            self.change(**dict(old, **fields))
+            self.run_gate("claim", claim, ok=False)
+        self.change(**old)
+        self.run_gate("claim", dict(claim, ticket=dict(ticket, issue=42)), ok=False)
+        self.assertTrue(self.run_gate("claim", claim)["begin"])
+        self.assertFalse(self.run_gate("claim", claim)["begin"])
+        self.run_gate("claim", dict(claim, worker="another"), ok=False)
+        self.change(body=old["body"].replace("G1", "PASS G1"))
+        self.assertEqual(self.run_gate("lookup", dict(issue=41))["state"], "claimed")
+        self.assertFalse(self.run_gate("dispatch", data)["send"])
+        self.assertEqual(self.run_gate("step", dict(plan=data["plan"]))["issue"], 41)
+
+    def test_receipts(self):
+        data = self.prepared()
+        ticket = self.run_gate("dispatch", data)["ticket"]
+        proof = dict(ticket=ticket, worker="worker-1", source="orca-receipt-1")
+        self.run_gate("receipt", dict(proof, state="unsent"), ok=False)
+        self.run_gate("receipt", dict(proof, state="ended_unavailable"), ok=False)
+        self.run_gate("claim", dict(proof, targets=self.targets))
+        ready = dict(proof, state="ready")
+        self.run_gate("receipt", dict(ready, worker="different"), ok=False)
+        self.assertEqual(self.run_gate("receipt", ready)["state"], "claimed")
+        self.run_gate("receipt", dict(ready, source=""), ok=False)
+        self.assertEqual(self.run_gate("receipt", dict(proof, source="status-2",
+                                                      state="ended_unavailable"))["state"], "ended")
+        self.run_gate("receipt", ready, ok=False)
+        self.assertFalse(self.run_gate("dispatch", data)["send"])
+        self.assertNotIn(b"worker-1", self.database().read_bytes())
+
+    def test_direct(self):
+        data = self.prepared("create")
+        self.run_gate("dispatch", data, ok=False)
+        manual = dict(issue=41, targets=self.targets, source="checked", reply="answer-1")
+        self.run_gate("direct", dict(manual, worker="local"), ok=False)
+        manual.update(reply="start-41")
+        self.run_gate("direct", dict(manual, worker="local", targets=dict(
+            self.targets, roles={"A": "Codex", "B": "codex"})), ok=False)
+        begun = self.run_gate("direct", dict(manual, worker="local"))
+        self.assertTrue(begun["begin"])
+        self.assertFalse(begun["send"])
+        self.assertFalse(self.run_gate("enqueue", manual)["send"])
+        self.assertFalse(self.run_gate("direct", dict(manual, worker="other"))["begin"])
+        self.assertEqual(self.run_gate("status", dict(plan=data["plan"]))["mode"], "create")
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_resume(self):
+        data = self.prepared()
+        first = self.run_gate("dispatch", data)["ticket"]
+        resume = dict(ticket=first, targets=self.targets, source="runtime-check")
+        self.run_gate("resume", resume, ok=False)
+        proof = dict(ticket=first, worker="one", source="ready-1", state="ready")
+        self.assertEqual(self.run_gate("receipt", proof)["state"], "ready")
+        other = dict(issue=41, worker="two", targets=self.targets, reply="other", source="env")
+        self.assertFalse(self.run_gate("direct", other)["begin"])
+        self.run_gate("resume", resume, ok=False)
+        self.run_gate("claim", dict(resume, worker="one"))
+        self.change(body=data["plan"]["issues"][0]["body"].replace("G1", "PASS G1"))
+        self.run_gate("receipt", dict(proof, state="ended_unavailable", source="end-1"))
+        followup = self.run_gate("resume", resume)
+        self.assertTrue(followup["send"])
+        self.assertNotEqual(followup["ticket"]["attempt"], first["attempt"])
+        self.run_gate("receipt", proof, ok=False)
+        self.run_gate("resume", resume, ok=False)
+        claimed = self.run_gate("claim", dict(resume, ticket=followup["ticket"], worker="two"))
+        self.assertTrue(claimed["begin"])
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_inflight(self):
+        data = self.prepared()
+        altered = dict(self.targets, roles={"A": "Gemini", "B": "Claude"})
+        self.run_gate("dispatch", dict(data, targets=altered), ok=False)
+        self.run_gate("dispatch", dict(data, source=""), ok=False)
+        self.run_gate("dispatch", dict(data, plan=dict(data["plan"], version=4)), ok=False)
+        assignment = self.run_gate("dispatch", data)
+        revision = dict(plan=data["plan"], draft=self.start_draft())
+        for action in ("revise", "recover"):
+            self.run_gate(action, revision, ok=False)
+        claim = dict(ticket=assignment["ticket"], targets=altered, worker="A", source="env")
+        self.run_gate("claim", claim, ok=False)
+        self.assertEqual(self.run_gate("lookup", dict(issue=41))["state"], "pending")
+        self.assertEqual(self.run_gate("confirm", dict(plan=data["plan"], mode="start",
+                                                      reply="answer-1"))["state"], "pending")
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_create_only_summary(self):
+        incomplete = dict(self.draft)
+        incomplete.pop("push", None)
+        self.run_gate("show", incomplete, ok=False)
+        self.run_gate("show", dict(self.draft, roles={}), ok=False)
+        plan = self.run_gate("show", self.draft)
+        self.assertEqual(plan["modes"], ["create"])
+        for term in ("最終整合驗收", "推送效果", "例外", "B：未指定"):
+            self.assertIn(term, plan["summary"])
+
+    def test_conflicting_assignment(self):
+        data = self.prepared()
+        self.run_gate("dispatch", dict(data, mode="create"), ok=False)
+        self.run_gate("dispatch", dict(data, worker="other"), ok=False)
+        self.assertEqual(self.run_gate("lookup", dict(issue=41))["state"], "idle")
+        manual = dict(issue=41, targets=self.targets, source="checked", reply="manual-start")
+        first = self.run_gate("enqueue", manual)
+        self.assertTrue(first["send"])
+        replay = self.run_gate("dispatch", data)
+        self.assertFalse(replay["send"])
+        self.assertEqual(first["ticket"], replay["ticket"])
+        proof = dict(worker="one", source="env", ticket=first["ticket"])
+        self.run_gate("receipt", dict(proof, state="ready"))
+        self.run_gate("claim", dict(proof, worker="other", targets=self.targets), ok=False)
+        self.assertEqual(self.run_gate("lookup", dict(issue=41))["state"], "ready")
