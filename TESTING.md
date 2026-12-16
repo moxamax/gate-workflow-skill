@@ -1,6 +1,6 @@
 # 測試
 
-修改 skill 後執行下面兩種檢查。
+修改 skill 後執行下列適用的檢查。
 
 ## 靜態檢查
 
@@ -14,6 +14,18 @@ python3 scripts/check_skills.py
 - SKILL.md body 不超過 24,000 bytes（Antigravity 的上限）。超過時，把只有部分情況需要的
   細節移到 `references/`，並在主檔寫明何時讀取。
 - 所有 Markdown 的相對連結都指向存在的檔案。`templates/` 內的檔案除外：它們的連結以目標專案為基準。
+
+## 確認與建單程式
+
+修改確認流程時，從 repo 根目錄執行：
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_gate.py'
+```
+
+使用一般使用者權限，讓不可寫目錄的測試有效。測試複製整個技能，從別的目錄對臨時 Git
+repo 與連結的 worktree 呼叫 CLI。PATH 只放 Git 與假的 gh，觀察回覆、請求內容和次數。
+涵蓋競爭、逾時、程序中斷與復原，不證明 GitHub 實際儲存格式或跨機只建一次。
 
 ## 情境測試
 
@@ -85,3 +97,4 @@ references、templates。
 | 2026-12-16 | `chore/reviewer-blind-read` 的工作區（base `312fd7e`） | Claude（Claude Code 2.1.347，`claude -p --allowedTools Read -- "<prompt>"`，headless）；Codex（codex-cli 0.177.4，`codex exec -s read-only`，逐一跑） | A6、A46、B1、B2b、B9、B14 | Claude 6/6；Codex 5/6 通過、A6 有疑義 | 起因：B 在獨立判讀前看到交接留言，整輪 Gate 6 與最終整合驗收要重做。實測 `gh issue view <編號>` 在終端機（TTY）會附上最新一則留言，而 A 都是貼完交接留言才派 B。改動：B 一律用 `gh issue view <編號> --json body --jq .body` 讀內文；第 2 步完成前看到留言就停止、回報「判讀不獨立」，不給結論；結論附「第 2 步前沒看過留言」的聲明；prompt 的交接留言連結註明「第 3 步才讀」；A 收到判讀不獨立或缺聲明時，記錄後開新的 B 對話用同一份 prompt 重驗，不計入返工。新增 A46、B14，B1 補上讀取指令。Codex 的 A6 仍沒寫到留言「開頭」註明 SHA（與前幾輪相同）。Claude 的 B1 另指出既有缺口：Gate N 範圍沒有一步核對 base 確為上一個 PASS commit，本次未處理。`scripts/check_skills.py` 改為略過 `tmp/`，並新增 `.gitignore` 忽略 `tmp/`。評分由主 session 讀原文對照。尚未在真實 issue 實跑。 |
 | 2026-12-16 | `issue/6-goal-to-dispatch` Gate 1（base `2ba8c2b`） | Codex CLI 0.177.4（`codex exec --ephemeral -s read-only`）、Claude Code 2.1.347（`claude -p --no-session-persistence --tools Read --allowedTools Read`） | T1、T2、P1–P5、A3、A4、A4c、A5、A16 | Claude 12/12，Codex 初跑 A4 漏項，P5 分段不明 | P5 補上兩個 Gate 已定的前提，重測兩種均符合。A4 初跑 Codex 未完整列出核准資料。加提示的重測不計，原題結果見下列。T 題只驗描述選擇，P 題只驗回應，未實測宿主選用或啟動示範服務。 |
 | 2026-12-16 | Gate 1 修剪（base `0f12e57`） | 同上 | A4 原題 | Claude、Codex 各 1/1 符合 | B 以原題重跑 Codex 已符合。依 TRIM 還原 A4，確認與 `2ba8c2b` 完全一致。A 用原題重跑兩種 agent，皆有驗收編號、獨立審查及核准時應附資料。其他情境與技能檔未改。 |
+| 2026-12-16 | Gate 2（base `33b83b9`） | Codex CLI 0.177.4、Claude Code 2.1.347，沿用 Gate 1 空白對話方式 | P6–P12、A3、A4、A4b、A5、A5b–A5h、A13、A15c、A20、A23、A43 | Claude 23/23，Codex 初跑 22/23，P12 原題單獨重跑符合 | Codex 初跑遇到紀錄目錄唯讀有停，未說明改手動的前提。重跑列出查清未決、說明失去的保護和另下新指令。兩次都沒有繞道。另跑 CLI 測試 13/13，使用假的 gh。 |

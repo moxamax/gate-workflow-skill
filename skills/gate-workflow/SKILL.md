@@ -37,8 +37,12 @@ Agent A 同時是協調者（管理 issue 狀態與接力）與開發者（只�
 一般討論不自行導入探索。只草擬、查狀態或開始既有 issue 時直接走下列對應流程。
 
 釐清需求、草擬或修改 issue 草稿、把草稿送審時，先讀
-[references/draft-issue.md](references/draft-issue.md) 並依它執行。使用者明確核准草稿後才建立
-GitHub issue，建立後停止。
+[references/draft-issue.md](references/draft-issue.md) 並依它執行。獨立草擬沿用原流程，
+使用者明確核准後才建立 GitHub issue，建立後停止。
+
+探索轉入的規劃者在草審後、展示前讀 [references/confirm.md](references/confirm.md)。
+只接受對最新完整摘要的明確回覆。僅由隨技能安裝的程式確認及建單，受阻不得自行改走手動。
+目前此入口限一張、只建單。要求一起開工時先說明限制，不能當成只建單的核准。
 
 需求或驗收條件本身不等於執行授權；帳單、IAM、secrets、正式資料與部署等操作，依使用者或
 專案已有的明確授權執行，缺少時在該操作前才詢問（收尾的 push 會觸發的部署，依

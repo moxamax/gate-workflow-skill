@@ -49,7 +49,12 @@ npx skills list --global
 
 規劃者會用同一個例子比較最多兩種做法，再把選定的行為與示意細節分開記。
 只想討論時不寫檔。需要試手感時可明確要求本機原型，使用虛構資料，放在已忽略的
-`tmp/`。選定方向後仍須核准草稿才建單，建單後停止。
+`tmp/`。選定方向後會看到確認摘要和完整草稿。回覆「只建單」即可建立一張 issue，
+核對後停止。若建單結果不明，會先查原單，避免重複送出。
+
+探索後的[確認與建單](skills/gate-workflow/references/confirm.md)使用 Python 3.9 以上、
+Git 和已登入 github.com 的 GitHub CLI。需要能在 Git 共用目錄寫入操作紀錄的 Unix 環境。
+同一份 repo 的 worktree 共用紀錄，不同 clone 之間沒有共用鎖。
 
 已有 issue 時也能直接開始。
 
