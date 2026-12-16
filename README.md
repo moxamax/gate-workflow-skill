@@ -4,7 +4,7 @@
 
 | Skill | 用途 |
 | --- | --- |
-| `gate-workflow` | 以人工核准編排垂直切片 issue、Gate worktree、開發、獨立驗收、返工與合併／PR 交付。 |
+| `gate-workflow` | 從目標探索、示範與核准草稿，到 issue 開發、獨立驗收、返工與合併／PR 交付。 |
 | `new-project` | 建立新 repo 的 `AGENTS.md`、`CLAUDE.md` 連結與 `docs/README.md`，或重整既有、剛匯入專案的 agent 指令與文件。只能手動叫用。 |
 
 ## 安裝
@@ -40,7 +40,18 @@ npx skills list --global
 
 ## 使用
 
-可直接描述需求讓 agent 自動選用，或明確指定：
+想先看成果時，可以從一句目標開始。
+
+```text
+用 $gate-workflow 和我探索首頁方案。我希望一打開就知道有沒有事等我決定。
+先用三件工作示範，選定後幫我規劃成 issue。
+```
+
+規劃者會用同一個例子比較最多兩種做法，再把選定的行為與示意細節分開記。
+只想討論時不寫檔。需要試手感時可明確要求本機原型，使用虛構資料，放在已忽略的
+`tmp/`。選定方向後仍須核准草稿才建單，建單後停止。
+
+已有 issue 時也能直接開始。
 
 ```text
 使用 $gate-workflow 實作已核准的 issue；Agent B 使用 Claude。
@@ -90,6 +101,7 @@ skills/
     ├── agents/openai.yaml
     └── references/
         ├── draft-issue.md
+        ├── explore.md
         ├── draft-review.md
         ├── reviewer.md
         ├── rework.md

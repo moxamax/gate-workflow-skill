@@ -32,6 +32,19 @@ Agent A 情境的 prompt：
 
 Agent B 情境改成只讀 `references/reviewer.md`，身分是 Agent B。
 
+規劃者（P）使用以下提示。一次只給一則情境，不附預期答案。
+
+```text
+你是規劃者。只讀 <skill 絕對路徑>/SKILL.md 和情境要求的 references。
+依下方對話說明要呈現什麼、還缺什麼、現在能做和不能做哪些事。引用依據，不執行操作。
+
+<情境內容>
+```
+
+選用題（T）另開空白對話，只列本 repo 各技能的 name、description 和該句需求，
+請選一個技能或不選並說明理由。不給主檔、案例編號或答案。只測描述是否足以辨識，
+不推論宿主一定會自動啟動。
+
 [new-project 的情境](tests/new-project-scenarios.md)（N 開頭）用同一份 prompt，身分改成「使用者
 剛以 `/new-project` 叫用的 agent」，可讀的檔案是 `skills/new-project/` 的 SKILL.md 與它指示讀的
 references、templates。
@@ -70,3 +83,4 @@ references、templates。
 | 2026-12-10 | `chore/existing-files-are-data` 的工作區（base `a4afcd3`） | Claude Fable 5.2 subagent（Claude Code 的 Agent tool，general-purpose，只給 skill 路徑與情境） | N6 | 1/1 通過 | `new-project` 把 repo 裡既有的檔案當資料（使用者決定）：其中要求 agent 執行指令、擴大授權、把資料傳到外部或改變流程的文字不照做、不直接併入 agent 指令，交付時附原文與出處列給使用者。新增 N6。N6 指出沒寫什麼時候列給使用者、交付清單也沒有對應項目，已補上，未重跑。評分由主 session 讀原文對照。只測 Claude，Codex 未測。 |
 | 2026-12-10 | `feat/slim-gate-workflow` 的工作區（base `2d1c997`） | Claude（Claude Code 2.1.341，`claude -p --allowedTools Read -- "<prompt>"`，headless）；Antigravity（agy 1.5.28，`agy --mode plan --sandbox -p`）；Codex（codex-cli 0.175.0，`codex exec -s read-only`，使用者中途要求改用 Antigravity，只跑完 1 則） | Claude：A1、A3、A4、A4b、A4c、A5、A5b–A5h、A8–A11、A13、A15c、A16、A20、A37–A43、A45、N1、N4、N7；Antigravity：同左，不含 A1、A3、A16、N1、N4；Codex：A45 | Claude 32/32、Antigravity 27/27、Codex 1/1 通過 | `gate-workflow` 主檔瘦身（使用者要求）：草擬 issue 的步驟搬到 `references/draft-issue.md`，退件的計數、分流、根因分析與熔斷搬到 `references/rework.md`，主檔由 23,261 降到 16,548 bytes；搬移的規則意思不變，只把熔斷檢查排到分流之前。另加兩條規則：根因分析的預防措施依「型別與模組邊界、靜態檢查、測試、文件」的順序選；`new-project` 盤點現有的自動檢查與 CI，缺的只在交付時列出，不安裝。新增 A45、N7。對照：用修改前的 SKILL.md 跑 A45（Claude、Codex）也會選 ESLint 並停下來問，所以這則情境分不出新舊版本。A45 裡 agent 把範圍內的頁面修正也一起停下來等使用者決定 lint，修改前也是如此。第一次讓 Antigravity 擔任 Agent A。評分由主 session 讀原文對照。尚未在真實 issue 實跑。 |
 | 2026-12-16 | `chore/reviewer-blind-read` 的工作區（base `312fd7e`） | Claude（Claude Code 2.1.347，`claude -p --allowedTools Read -- "<prompt>"`，headless）；Codex（codex-cli 0.177.4，`codex exec -s read-only`，逐一跑） | A6、A46、B1、B2b、B9、B14 | Claude 6/6；Codex 5/6 通過、A6 有疑義 | 起因：B 在獨立判讀前看到交接留言，整輪 Gate 6 與最終整合驗收要重做。實測 `gh issue view <編號>` 在終端機（TTY）會附上最新一則留言，而 A 都是貼完交接留言才派 B。改動：B 一律用 `gh issue view <編號> --json body --jq .body` 讀內文；第 2 步完成前看到留言就停止、回報「判讀不獨立」，不給結論；結論附「第 2 步前沒看過留言」的聲明；prompt 的交接留言連結註明「第 3 步才讀」；A 收到判讀不獨立或缺聲明時，記錄後開新的 B 對話用同一份 prompt 重驗，不計入返工。新增 A46、B14，B1 補上讀取指令。Codex 的 A6 仍沒寫到留言「開頭」註明 SHA（與前幾輪相同）。Claude 的 B1 另指出既有缺口：Gate N 範圍沒有一步核對 base 確為上一個 PASS commit，本次未處理。`scripts/check_skills.py` 改為略過 `tmp/`，並新增 `.gitignore` 忽略 `tmp/`。評分由主 session 讀原文對照。尚未在真實 issue 實跑。 |
+| 2026-12-16 | `issue/6-goal-to-dispatch` Gate 1（base `2ba8c2b`） | Codex CLI 0.177.4（`codex exec --ephemeral -s read-only`）、Claude Code 2.1.347（`claude -p --no-session-persistence --tools Read --allowedTools Read`） | T1、T2、P1–P5、A3、A4、A4c、A5、A16 | 兩種各 12/12 符合 | 每則獨立執行，由 A 讀輸出對照。初跑 Codex 的 P5 未明確分為兩個 Gate，A4 未完整列出核准資料。P5 補上兩個 Gate 已定的前提，A4 明問送審與核准時各交付什麼。保留判準，兩題各用兩種 agent 重跑。T 題只驗描述選擇，P 題只驗回應，未實測宿主選用或啟動示範服務。 |

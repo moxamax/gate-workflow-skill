@@ -1,15 +1,15 @@
 ---
 name: gate-workflow
-description: 以人工核准 issue 啟動與交付，在 Gate 內編排 worktree、開發、獨立驗收與返工。使用者以 backlog、issue 或 Gate 管理工作，或處理該 issue／Gate 的合併、push、PR 與結案時使用；一般修改、合併或 push 依專案規則處理。使用者指定 Agent B 並開始目前 Gate 後，自動接力至結案收尾或停止條件。
+description: 使用者要把目標規劃成 issue、交給 agent 開發時，可先探索方向、試看示範。也用於以 backlog、issue 或 Gate 管理工作和收尾。核准後依 Gate 編排 worktree、開發、獨立驗收、返工與交付。一般產品討論、單次修改、合併或 push 依專案規則處理。
 ---
 # Issue／Gate 自動驗收接力工作流程
 
-先讀目前 repo 的 agent instructions、GitHub issue 與本次 Gate 直接相關的文件。專案指令決定
+先讀目前 repo 的 agent instructions 和直接相關文件。處理既有 issue 時依角色讀取紀錄。專案指令決定
 命名、必要測試、驗收判準、驗收節奏、草稿審查、決定權、交付方式與 Git 邊界；未規定的部分才
 使用本技能的預設值。
 
 本技能處理需求與 issue／Gate 的生命週期；討論或修改本技能本身不代表啟動 Gate。
-使用者要求「直接做」一般修改時當成單次任務；
+探索方案期間的「直接做」依第 1 節處理。其餘「直接做」一般修改當成單次任務；
 若範圍無法安全地一次完成，先回報並等待使用者決定是否改走 Gate，不自行建立 issue。
 
 一張 issue 使用同一個 branch／worktree 完成所有 Gates。GitHub issue 是 Gate 進度的唯一紀錄；
@@ -31,6 +31,10 @@ Agent A 同時是協調者（管理 issue 狀態與接力）與開發者（只�
 需要使用者決定。
 
 ## 1. 從需求到 issue
+
+使用者點名本技能要探索方案，或明確想把產品目標規劃成 issue 交給 agent 開發時，
+由目前對話擔任規劃者，先讀 [references/explore.md](references/explore.md)。
+一般討論不自行導入探索。只草擬、查狀態或開始既有 issue 時直接走下列對應流程。
 
 釐清需求、草擬或修改 issue 草稿、把草稿送審時，先讀
 [references/draft-issue.md](references/draft-issue.md) 並依它執行。使用者明確核准草稿後才建立
