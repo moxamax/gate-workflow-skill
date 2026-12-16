@@ -39,6 +39,8 @@ elif args[3]=="graphql":
 elif args[3]=="repos/example/demo":
     if (flags/"dirty-during-audit").exists():
         Path("changed").touch()
+    if (flags/"move").exists():
+        (flags/"remote").write_text((flags/"move").read_text())
     print('{"full_name":"example/demo","visibility":"public"}')
 elif "issues/comments" in args[3] and (flags/"leak").exists():
     print('[{"node_id":"Y","body":"BlueExample"}]')
@@ -160,6 +162,8 @@ import json, os, sys
 from pathlib import Path
 if "push" in sys.argv[1:]:
     Path(__file__).with_name("attempt").write_text(json.dumps(sys.argv[1:]))
+elif "ls-remote" in sys.argv[1:]:
+    print(Path(__file__).with_name("remote").read_text(), end="")
 else:
     os.execv(REAL, ["git", *sys.argv[1:]])
 '''.replace("REAL", repr(real)))
@@ -177,6 +181,88 @@ else:
         (self.base/"leak").touch()
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assert_push_blocked(data, "private_term")
+
+    def incremental(self):
+        self.git("config", "--local", "gateworkflow.incrementalRepo", "example/demo")
+        (self.root/"old").write_text("BlueExample")
+        (self.root/"photo").write_bytes(b"photo\0")
+        self.git("add", "--", "old", "photo")
+        self.git("commit", "-qm", "BlueExample")
+        base = self.git("rev-parse", "HEAD")
+        branch = self.git("branch", "--show-current")
+        (self.base/"remote").write_text(f"{base}\trefs/heads/{branch}\n")
+        return base
+
+    def test_incremental_checks_only_new_commits(self):
+        base = self.incremental()
+        (self.base/"leak").touch()
+        (self.root/"note").write_text("safe")
+        self.git("add", "--", "note")
+        self.git("commit", "-qm", "update")
+        data = self.record_push()
+        result = self.call("push", data)
+        self.assertEqual((result["base"], result["commits"], result["blobs"]), (base, 1, 1))
+        self.assertTrue(self.attempt.exists())
+        self.call("audit", data["head"], False)
+
+    def test_incremental_rejects_renamed_sensitive_file(self):
+        self.incremental()
+        self.git("mv", "old", "copy")
+        self.git("commit", "-qm", "rename")
+        self.assert_push_blocked(self.record_push(), "private_term")
+
+    def test_incremental_checks_intermediate_commits(self):
+        self.incremental()
+        self.assert_deleted_file_blocks_push("temporary", "BlueExample")
+
+    def test_incremental_checks_new_credentials(self):
+        self.incremental()
+        (self.root/"note").write_text("ghp_"+"t"*32)
+        self.git("add", "--", "note")
+        self.git("commit", "-qm", "update")
+        self.assert_push_blocked(self.record_push(), "credential")
+
+    def test_incremental_checks_modified_binary(self):
+        self.incremental()
+        (self.root/"photo").write_bytes(b"other\0")
+        self.git("commit", "-qam", "change")
+        self.assert_push_blocked(self.record_push(), "binary_needs_review")
+
+    def test_incremental_checks_merge_history(self):
+        self.incremental()
+        branch = self.git("branch", "--show-current")
+        self.git("switch", "-qc", "side")
+        self.git("commit", "--allow-empty", "-qm", "BlueExample")
+        self.git("switch", "-q", branch)
+        self.git("commit", "--allow-empty", "-qm", "clean")
+        self.git("merge", "-q", "-m", "merge", "side")
+        self.assert_push_blocked(self.record_push(), "private_term")
+
+    def test_incremental_rechecks_remote_and_alerts(self):
+        base = self.incremental()
+        self.git("commit", "--allow-empty", "-qm", "safe")
+        data = self.record_push()
+        alert = self.base/"alert"
+        alert.touch()
+        self.assert_push_blocked(data, "secret_alert")
+        alert.unlink()
+        remote = self.base/"remote"
+        (self.base/"move").write_text(remote.read_text().replace(base, data["head"]))
+        self.assert_push_blocked(data, "target_changed")
+        remote.write_text("")
+        self.assert_push_blocked(data, "unknown_remote_base")
+        self.git("config", "--local", "gateworkflow.incrementalRepo", "example/other")
+        self.assert_push_blocked(data, "wrong_repository")
+
+    def test_incremental_rejects_divergence(self):
+        self.incremental()
+        data = self.record_push()
+        self.git("switch", "-qc", "elsewhere")
+        self.git("commit", "--allow-empty", "-qm", "unrelated")
+        other = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", data["branch"])
+        (self.base/"remote").write_text(f"{other}\trefs/heads/{data['branch']}\n")
+        self.assert_push_blocked(data, "non_fast_forward")
 
     def assert_deleted_file_blocks_push(self, name, value):
         (self.root/name).write_text(value)

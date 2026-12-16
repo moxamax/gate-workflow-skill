@@ -33,7 +33,7 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
 | 探索後建單或補建 | 只用 [gate.py](confirm.md) 原流程。每次 POST 前自動掃整批，含第 2 張以後。需要改稿時重新展示確認。 |
 | 其他 GitHub 寫入 | `github` 傳下表的物件，程式核對後直接送出同一份資料。每次只送一次。 |
 | 只查 Git 歷史或查完整交付範圍 | `history` 或 `audit` 傳完整 SHA 的 JSON 字串。前者只讀本機，後者另查遠端。 |
-| 已獲授權推送 | `push` 傳 `{"branch":"main","head":"<本次要推送的完整 SHA>"}`，branch 換成實際分支。執行 audit 後重新核對目標、目前分支、HEAD 與乾淨狀態，僅推送該 SHA 到 origin 的同名分支。 |
+| 已獲授權推送 | `push` 傳 `{"branch":"main","head":"<本次要推送的完整 SHA>"}`，branch 換成實際分支。完成下列檢查後重新核對目標、目前分支、HEAD 與乾淨狀態，僅推送該 SHA 到 origin 的同名分支。 |
 
 `github` 物件使用以下欄位。送出前先核對 origin、目標和權限。工具不可用時停止，不改走直接寫入。
 所有留言與判定都要遵守主檔的隱私規則，包含第一次交接、補驗、退件、停止及結案。
@@ -46,6 +46,22 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
 | `edit-comment` | number 為留言 ID，另給 body。 |
 | `pr` | title、body、head 與 base 分支名。 |
 | `edit-pr` | number 為 PR 編號，另給要改的 title 或 body。 |
+
+## 推送範圍
+
+推送預設執行完整 audit。使用者已盤點舊風險並同意分開處理時，可在該 repo 執行
+`git config --local gateworkflow.incrementalRepo owner/repo`，填入小寫的實際 GitHub repo。
+設定只在這份 clone 和共用的 worktree 有效。以 `git config --local --unset gateworkflow.incrementalRepo`
+恢復完整檢查。不得為了通過某次檢查自行啟用。
+
+- 差異檢查以 origin 同名分支的即時 SHA 為基準，須為受推版本的祖先。回傳的 base 是該 SHA。
+  遠端分支不存在、無法核對、分歧或重查時已移動都停止。此模式適合推送至既有分支。
+- 掃描基準以後每筆新提交及其作者、訊息，含合併帶入的提交。逐筆對第一個父提交比較，
+  新增、修改、復原或換名的檔案都查完整路徑與全文。中途加入後刪掉的內容也查。
+  新增或變更的二進位檔與子模組仍須停下審查。
+- 仍核對 repo 資訊、已移除的提交與機密掃描警報。沿用的舊檔、舊提交、既有 issue、留言、
+  編輯紀錄及其他 GitHub 活動留給獨立完整稽核。回報差異檢查範圍，不宣稱舊風險已清除。
+  `history`、`audit`、提交前及每次 GitHub 寫入的檢查不變。
 
 ## 判定與範圍
 

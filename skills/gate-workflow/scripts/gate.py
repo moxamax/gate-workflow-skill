@@ -339,8 +339,8 @@ def verify_delivery(root, main, link, head, merged, pr):
     require(remote["state"] == ("open" if manual else "closed"), "closure_mismatch")
 
 
-def batch_gate(db, root, link):
-    if slot(db, link)["method"] == "single":
+def batch_gate(db, root, link, *, delivery=False):
+    if not delivery and slot(db, link)["method"] == "single":
         return
     identity, repo = link["plan"], link["repo"]
     main = main_version(root, repo)
@@ -376,9 +376,8 @@ def deliver(db, root, repo, data):
     head = text(data["head"])
     source = digest(text(data["source"]))
     pr = data.get("pr")
-    require((method == "pr" and pr is not None) or (method == "merge" and pr is None),
-            "wrong_method")
-    main = batch_gate(db, root, link)
+    require(method in ("single", "pr" if pr is not None else "merge"), "wrong_method")
+    main = batch_gate(db, root, link, delivery=True)
     if row["state"] == "waiting_pr":
         earlier = db.execute("SELECT * FROM deliveries WHERE token=?", (row["token"],)).fetchone()
         require(earlier and earlier["pr"] == pr and earlier["head"] == head,

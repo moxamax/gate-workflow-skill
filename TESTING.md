@@ -26,12 +26,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_privacy
 ```
 
 隱私測試用獨立 repo、模擬 gh 及攔截的 push，觀察是否真的送出、是否洩漏原值。
+分別驗證預設全量與本機啟用的差異檢查，涵蓋舊資料、換名、合併、中途刪除、遠端分歧與變動。
 只用虛構資料。真實核對限唯讀 audit，使用方式見[公開前檢查](skills/gate-workflow/references/privacy.md)。
 情境工具用替身驗證參數、中斷、版本與重送，不連 Claude。確認流程使用一般使用者權限，
 讓不可寫目錄的測試有效。測試複製整個技能，從別的目錄對臨時 Git
 repo 與連結的 worktree 呼叫 CLI。PATH 只放 Git 與假的 gh，觀察回覆、請求內容和次數。
 涵蓋競爭、逾時、程序中斷、復原和模擬派工回執。觀察送出權、接手權及回報次序。
-批次另以本機 Git 提交和模擬 GitHub 資料核對合併、PR、順序和前置單映射，
+單張與批次以本機 Git 提交和模擬 GitHub 資料核對合併、PR、人工確認與交付登記。批次另驗順序和前置單映射，
 不證明 GitHub 實際儲存格式、跨機只建一次或真實 worker 狀態。
 
 ## 情境測試

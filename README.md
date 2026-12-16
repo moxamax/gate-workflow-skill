@@ -88,7 +88,8 @@ Git 和已登入 github.com 的 GitHub CLI。需要能在 Git 共用目錄寫入
   若專案另有 [agent 情境測試](skills/gate-workflow/references/scenario-tests.md)，
   一般 Claude 唯讀題用低推理強度，中斷後只補缺題與受影響的題目。
 - **[公開前檢查](skills/gate-workflow/references/privacy.md)** 會掃描提交、issue、留言與 PR。
-  推送前再查完整歷史和 GitHub 紀錄。自訂稱呼與專案名只放本機。此保護限技能流程內的操作。
+  推送預設查完整歷史和 GitHub 紀錄。已盤點的 repo 可按專案啟用差異檢查，逐筆核對遠端尚未收到的提交。
+  自訂稱呼與專案名只放本機。此保護限技能流程內的操作。
 - **自動進行**：開始 issue 後的開發、獨立驗收、退件修正、下一個 Gate，以及最終整合 PASS
   後的收尾（預設直接合併並 push 預設 branch）。
 - **會停下來等你**：issue 的核准條件互相衝突、開發者反駁驗收意見、返工熔斷、驗收受阻、Agent B 無法取得、收尾的例外

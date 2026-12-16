@@ -673,9 +673,59 @@ class GateTest(unittest.TestCase):
         issues[0].update(values)
         self.remote.write_text(json.dumps(issues))
 
+    def single_report(self):
+        self.start_main()
+        data = self.prepared()
+        self.data = dict(plan=data["plan"])
+        ticket = self.run_gate("dispatch", data)["ticket"]
+        worker = dict(ticket=ticket, worker="original", source="runtime")
+        self.run_gate("claim", dict(worker, targets=self.targets))
+        head = self.commit("result")
+        (self.base/"tip").write_text(head)
+        return dict(worker, result="closed", head=head, merge=head)
+
+    def test_single_delivery_pending_manual(self):
+        report = self.single_report()
+        self.update_first(body="## 人工確認\n- [ ] G1-AC1 手感\n\n" +
+                          self.data["plan"]["issues"][0]["body"])
+        self.assertEqual(self.run_gate("next", self.data)["action"], "wait")
+        self.assertEqual(self.run_gate("deliver", report)["state"], "delivered")
+        self.assertEqual(self.run_gate("next", self.data)["action"], "complete")
+        self.assertEqual(self.run_gate("deliver", report, ok=False)["stop"], "wrong_attempt")
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_single_delivery_checks_evidence(self):
+        report = self.single_report()
+        self.assertEqual(self.run_gate("deliver", report, ok=False)["stop"], "closure_mismatch")
+        self.update_first(state="closed")
+        (self.base/"tip").write_text(self.base_sha)
+        self.assertEqual(self.run_gate("deliver", report, ok=False)["stop"], "main_not_current")
+        (self.base/"tip").write_text(report["head"])
+        previous = self.change(body="missing marker")
+        self.assertEqual(self.run_gate("deliver", report, ok=False)["stop"], "missing_mapping")
+        self.change(**previous)
+        self.assertEqual(self.run_gate("deliver", report)["state"], "delivered")
+
+    def test_single_delivery_pr(self):
+        report = self.single_report()
+        pr = dict(number=9, state="open", head=dict(sha=report["head"]), merged_at=None,
+                  base=dict(ref="main", repo=dict(full_name="example/demo")))
+        pr_file = self.base/"pr"
+        pr_file.write_text(json.dumps(pr))
+        pending = dict(report, result="waiting_pr", pr=9, merge=None)
+        self.assertEqual(self.run_gate("deliver", pending)["state"], "waiting_pr")
+        self.assertEqual(self.run_gate("deliver", report, ok=False)["stop"], "changed_handoff")
+        self.update_first(state="closed")
+        done = dict(report, pr=9)
+        self.assertEqual(self.run_gate("deliver", done, ok=False)["stop"], "not_merged")
+        pr_file.write_text(json.dumps(dict(pr, state="closed", merged_at="now",
+                                           merge_commit_sha=report["merge"])))
+        self.assertEqual(self.run_gate("deliver", done)["state"], "delivered")
+
     def test_delivery(self):
         self.worked()
         self.update_first(state="closed")
+        self.assertEqual(self.run_gate("deliver", dict(self.report, pr=9), ok=False)["stop"], "wrong_method")
         self.run_gate("dispatch", self.second, ok=False)
         for change in [dict(worker="wrong"), dict(result="succeeded"), dict(merge=self.base_sha),
                        dict(head=self.base_sha), dict(source="")]:

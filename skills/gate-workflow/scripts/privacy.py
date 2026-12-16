@@ -134,12 +134,36 @@ def staged(root, message, private):
     return {"ok": True}
 
 
-def history(root, head, private):
+def changed_objects(root, base, head, private):
+    if git(root, "merge-base", base, head).strip().decode() != base:
+        raise Blocked("non_fast_forward")
+    ids = {}
+    for line in git(root, "rev-list", "--parents", base+".."+head).splitlines():
+        commit, *parents = line.split()
+        ids[commit] = None
+        revisions = [parents[0], commit] if parents else ["--root", commit]
+        changes = git(root, "diff-tree", "--no-commit-id", "-r", "--raw", "-z", "--no-abbrev",
+                      "--no-renames", "--ignore-submodules=none", "--diff-filter=ACMRT", *revisions)
+        entries = changes.split(b"\0")[:-1]
+        for i in range(0, len(entries), 2):
+            _, mode, _, oid, _ = entries[i].split()
+            if mode == b"160000":
+                raise Blocked("unverified_object")
+            path = entries[i+1].decode()
+            for name in path.split("/"):
+                filename(name, private)
+            filename(path, private)
+            ids[oid] = None
+    return ids
+
+
+def history(root, head, private, base=None):
     if not re.fullmatch("[0-9a-f]{40}", head) or git(root, "cat-file", "-t", head) != b"commit\n":
         raise Blocked("invalid_head")
     if git(root, "rev-parse", "--is-shallow-repository").strip() != b"false":
         raise Blocked("incomplete_history")
-    ids = git(root, "rev-list", "--objects", "--no-object-names", head).splitlines()
+    ids = (changed_objects(root, base, head, private) if base else
+           git(root, "rev-list", "--objects", "--no-object-names", head).splitlines())
     counts = {"commits": 0, "blobs": 0}
     with subprocess.Popen(["git", "--no-replace-objects", "-C", str(root), "cat-file", "--batch"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -204,7 +228,7 @@ def removed_commits(root, repo):
     return len(ids)
 
 
-def audit(root, repo, private):
+def audit(root, repo, private, incremental=False):
     prefix = "repos/" + repo
     meta = gh_read(root, prefix)
     if meta["full_name"].lower() != repo:
@@ -213,8 +237,9 @@ def audit(root, repo, private):
         check(field, private)
     counts = {"unresolved_old_commits": removed_commits(root, repo)}
     nodes = []
-    for endpoint in ("issues?state=all", "issues/comments", "comments", "pulls/comments",
-                     "releases", "events", "branches", "tags", "labels"):
+    endpoints = ("issues?state=all", "issues/comments", "comments", "pulls/comments",
+                 "releases", "events", "branches", "tags", "labels")
+    for endpoint in (() if incremental else endpoints):
         separator = "&" if "?" in endpoint else "?"
         seen = set()
         page = 1
@@ -264,6 +289,21 @@ def audit(root, repo, private):
     return counts
 
 
+def remote_base(root, repo, target):
+    try:
+        value = git(root, "config", "--local", "--no-includes", "--get-all", "gateworkflow.incrementalRepo")
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return None
+        raise
+    if value.decode().splitlines() != [repo]:
+        raise Blocked("wrong_repository")
+    rows = git(root, "ls-remote", "--refs", "origin", target).decode().splitlines()
+    if len(rows) != 1 or not re.fullmatch(r"[0-9a-f]{40}\t"+re.escape(target), rows[0]):
+        raise Blocked("unknown_remote_base")
+    return rows[0].split("\t")[0]
+
+
 def push(root, repo, data, private):
     head, branch = data["head"], data["branch"]
     check(branch, private)
@@ -279,8 +319,13 @@ def push(root, repo, data, private):
             raise Blocked("target_changed")
 
     verify()
-    counts = history(root, head, private)
-    counts.update(audit(root, repo, private))
+    base = remote_base(root, repo, target)
+    counts = history(root, head, private, base)
+    counts.update(audit(root, repo, private, incremental=bool(base)))
+    if base:
+        counts["base"] = base
+        if remote_base(root, repo, target) != base:
+            raise Blocked("target_changed")
     verify()
     git(root, "push", "--no-follow-tags", "--recurse-submodules=no", "origin", head+":"+target)
     return counts
