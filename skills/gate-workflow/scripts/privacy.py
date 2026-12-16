@@ -1,0 +1,323 @@
+"""Check publication inputs locally. Never print a match or a private path."""
+import html
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import unicodedata
+from urllib.parse import unquote
+
+
+class Blocked(Exception):
+    pass
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", "--no-replace-objects", "-C", str(root), *args],
+                                   stderr=subprocess.DEVNULL)
+
+
+def normalize(s):
+    s = html.unescape(unquote(s)).replace("\\/", "/")
+    return unicodedata.normalize("NFKC", s).casefold().translate(
+        dict.fromkeys(map(ord, "\u200b\u200c\u200d\ufeff")))
+
+
+def local_lines(root, name):
+    common = root / git(root, "rev-parse", "--git-common-dir").decode().strip()
+    path = common / "gate-workflow" / name
+    if path.is_symlink():
+        raise Blocked("unsafe_configuration")
+    try:
+        return [s.strip() for s in path.read_text(encoding="utf-8").splitlines() if s.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def terms(root):
+    names = set(local_lines(root, "private-terms.txt"))
+    local = Path.home().name
+    if local and local.lower() not in ("root", "user", "runner"):
+        names.add(local)
+    return [re.compile(r"(?<![a-z0-9])" + re.escape(normalize(n.strip())) + r"(?![a-z0-9])")
+            for n in names if n.strip()]
+
+
+PATTERNS = {
+    "local_path": r"(?<![a-z0-9_.])(?:/(?:users|home|private/tmp|var/folders|tmp)/|[a-z]:[\\/]users[\\/])"
+                  r"(?!<|你的名字)[^/\s\\]+",
+    "session": r"\b(?:structworker_|term_|ctx_|task_|orca_session_id:|dispatch:)[a-f0-9-]{8,}",
+    "credential": r"(?:gh[pousr]_|github_pat_|sk-|sk_live_|rk_live_|xox[bpars]-|glpat-|npm_|"
+                  r"akia|asia|aiza|ya29\.)[\w-]{12,}|-----begin (?:[a-z0-9 ]+ )?private key-----"
+                  r"|https?://[^/\s@]+:[^/\s@]+@|eyj[\w-]{10,}\.[\w-]{10,}\.[\w-]+"
+                  r"|(?:password|passwd|secret|api[_-]?key|access[_-]?token|authorization)"
+                  r"""["']?\s*[:=]\s*["']?(?:bearer\s+)?[a-z0-9_/+=.-]{12,}""",
+}
+# Only try the start of each word, even on long unbroken lines.
+EMAIL = re.compile(r"(?<![a-z0-9_.+-])[a-z0-9_.+-]+@[a-z0-9.-]+\.[a-z]{2,}")
+
+
+def check(data, private):
+    value = normalize(data)
+    for key, pattern in PATTERNS.items():
+        if re.search(pattern, value):
+            raise Blocked(key)
+    for address in EMAIL.findall(value):
+        if not (address.endswith(("@users.noreply.github.com", ".invalid"))
+                or address in ("noreply@github.com", "noreply@anthropic.com", "git@github.com")):
+            raise Blocked("email")
+    if any(p.search(value) for p in private):
+        raise Blocked("private_term")
+
+
+def check_issues(root, issues):
+    private = terms(root)
+    for item in issues:
+        check(item["title"], private)
+        check(item["body"], private)
+
+
+ROUTES = {
+    "issue": ("POST", "issues", {"title", "body"}),
+    "edit": ("PATCH", "issues/{}", {"body", "title", "state"}),
+    "comment": ("POST", "issues/{}/comments", {"body"}),
+    "edit-comment": ("PATCH", "issues/comments/{}", {"body"}),
+    "pr": ("POST", "pulls", {"title", "body", "head", "base"}),
+    "edit-pr": ("PATCH", "pulls/{}", {"title", "body"}),
+}
+
+
+def github(root, repo, data, private):
+    method, route, fields = ROUTES[data.pop("action")]
+    if "{}" in route:
+        number = data.pop("number")
+        if type(number) is not int or number < 1:
+            raise Blocked("invalid_target")
+        route = route.format(number)
+    if (not data or not set(data) <= fields or method == "POST" and set(data) != fields
+            or data.get("state", "open") not in ("open", "closed")):
+        raise Blocked("invalid_fields")
+    for value in data.values():
+        if not isinstance(value, str) or not value.strip():
+            raise Blocked("invalid_input")
+        check(value, private)
+    # No second read of a mutable message file between checking and sending.
+    command = ["gh", "api", "--hostname", "github.com", "repos/" + repo + "/" + route,
+               "--method", method, "--input", "-"]
+    response = json.loads(subprocess.check_output(command, cwd=root, input=json.dumps(data).encode(),
+                                                  stderr=subprocess.DEVNULL, timeout=60))
+    return {k: response[k] for k in ("number", "id") if type(response.get(k)) is int}
+
+
+def filename(name, private):
+    check(name, private)
+    if re.search(r"(?i)(?:^|/)(?:\.env(?:\.(?!example$|sample$)[^/]*)?|(?:private-terms|removed-commits)\.txt|"
+                 r"id_rsa|id_ed25519|credentials\.json|[^/]+\.(?:p12|pfx|key|sqlite3))$", name):
+        raise Blocked("restricted_filename")
+
+
+def payload(raw, private):
+    if b"\0" in raw:
+        raise Blocked("binary_needs_review")
+    check(raw.decode("utf-8"), private)
+
+
+def staged(root, message, private):
+    check(message, private)
+    for identity in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+        payload(git(root, "var", identity), private)
+    paths = git(root, "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=ACMRT")
+    for name in paths.decode().split("\0")[:-1]:
+        filename(name, private)
+        payload(git(root, "show", ":" + name), private)
+    return {"ok": True}
+
+
+def history(root, head, private):
+    if not re.fullmatch("[0-9a-f]{40}", head) or git(root, "cat-file", "-t", head) != b"commit\n":
+        raise Blocked("invalid_head")
+    if git(root, "rev-parse", "--is-shallow-repository").strip() != b"false":
+        raise Blocked("incomplete_history")
+    ids = git(root, "rev-list", "--objects", "--no-object-names", head).splitlines()
+    counts = {"commits": 0, "blobs": 0}
+    with subprocess.Popen(["git", "--no-replace-objects", "-C", str(root), "cat-file", "--batch"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as proc:
+        for oid in ids:
+            proc.stdin.write(oid + b"\n")
+            proc.stdin.flush()
+            actual, kind, size = proc.stdout.readline().split()
+            if actual != oid or int(size) > 16 * 1024 * 1024:
+                raise Blocked("unverified_object")
+            raw = proc.stdout.read(int(size))
+            if proc.stdout.read(1) != b"\n":
+                raise Blocked("incomplete_history")
+            if kind == b"tree":
+                # Git trees store each filename followed by NUL and 20 bytes of object id.
+                pos = 0
+                while pos < len(raw):
+                    end = raw.index(b"\0", pos)
+                    filename(raw[pos:end].split(b" ", 1)[1].decode(), private)
+                    pos = end + 21
+            else:
+                payload(raw, private)
+                counts[kind.decode()+"s"] += 1
+    if proc.returncode:
+        raise Blocked("incomplete_history")
+    return counts
+
+
+def gh_read(root, *args):
+    return json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", *args],
+                                              cwd=root, stderr=subprocess.DEVNULL, timeout=60))
+
+
+def fields(doc):
+    if isinstance(doc, dict):
+        for k, v in doc.items():
+            if k in ("title", "body", "name", "message", "description", "email", "homepage",
+                     "path", "tag_name", "ref", "label", "from", "to") and isinstance(v, str):
+                yield v
+            elif isinstance(v, (dict, list)):
+                yield from fields(v)
+    elif isinstance(doc, list):
+        for entry in doc:
+            yield from fields(entry)
+
+
+def removed_commits(root, repo):
+    owner, name = repo.split("/")
+    ids = local_lines(root, "removed-commits.txt")
+    if not all(re.fullmatch("[0-9a-f]{40}", s) for s in ids):
+        raise Blocked("invalid_old_commit")
+    for start in range(0, len(ids), 80):
+        chunk = ids[start:start+80]
+        fields = " ".join('old%d:object(oid:"%s"){oid}' % pair for pair in enumerate(chunk))
+        query = '{repository(owner:"%s",name:"%s"){%s}}' % (owner, name, fields)
+        result = gh_read(root, "graphql", "-f", "query="+query)
+        objects = result["data"]["repository"]
+        if result.get("errors") or len(objects) != len(chunk):
+            raise Blocked("incomplete_history")
+        if any(obj is not None for obj in objects.values()):
+            raise Blocked("old_commit_accessible")
+    return len(ids)
+
+
+def audit(root, repo, private):
+    prefix = "repos/" + repo
+    meta = gh_read(root, prefix)
+    if meta["full_name"].lower() != repo:
+        raise Blocked("wrong_repository")
+    for field in fields(meta):
+        check(field, private)
+    counts = {"unresolved_old_commits": removed_commits(root, repo)}
+    nodes = []
+    for endpoint in ("issues?state=all", "issues/comments", "comments", "pulls/comments",
+                     "releases", "events", "branches", "tags", "labels"):
+        separator = "&" if "?" in endpoint else "?"
+        seen = set()
+        page = 1
+        while True:
+            rows = gh_read(root, f"{prefix}/{endpoint}{separator}per_page=100&page={page}")
+            if not isinstance(rows, list):
+                raise Blocked("incomplete_page")
+            for row in rows:
+                key = row.get("id", row.get("name"))
+                if key is not None and key in seen:
+                    raise Blocked("unstable_page")
+                seen.add(key)
+                for field in fields(row):
+                    check(field, private)
+                if endpoint.startswith(("issues", "pulls/comments")) or endpoint == "comments":
+                    nodes.append(row["node_id"])
+            if len(rows) < 100:
+                break
+            page += 1
+        counts[endpoint.split("?")[0]] = (page-1)*100 + len(rows)
+    counts["edits"] = 0
+    for i in range(0, len(nodes), 40):
+        chunk = nodes[i:i+40]
+        query = ("{nodes(ids:" + json.dumps(chunk) + "){... on Comment {"
+                 "userContentEdits(first:100){totalCount nodes{deletedAt diff}}}}}")
+        response = gh_read(root, "graphql", "-f", "query=" + query)
+        entries = response["data"]["nodes"]
+        if response.get("errors") or len(entries) != len(chunk):
+            raise Blocked("incomplete_edits")
+        for node in entries:
+            edits = node["userContentEdits"]
+            if edits["totalCount"] != len(edits["nodes"]):
+                raise Blocked("incomplete_edits")
+            for edit in edits["nodes"]:
+                if not edit["deletedAt"]:
+                    check(edit["diff"] or "", private)
+                    counts["edits"] += 1
+    try:
+        alerts = gh_read(root, prefix + "/secret-scanning/alerts?state=open&per_page=1")
+    except subprocess.CalledProcessError:
+        # Some repositories do not have GitHub secret scanning or grant access to alerts.
+        counts["alerts"] = "unavailable"
+    else:
+        if alerts != []:
+            raise Blocked("secret_alert")
+        counts["alerts"] = 0
+    return counts
+
+
+def push(root, repo, data, private):
+    head, branch = data["head"], data["branch"]
+    check(branch, private)
+    target = "refs/heads/" + branch
+
+    def verify():
+        from gate import repository
+        remotes = git(root, "remote", "get-url", "--push", "--all", "origin").splitlines()
+        if (repository(root) != repo or remotes != git(root, "remote", "get-url", "origin").splitlines()
+                or git(root, "symbolic-ref", "HEAD").decode().strip() != target
+                or git(root, "rev-parse", "HEAD").decode().strip() != head
+                or git(root, "status", "--porcelain")):
+            raise Blocked("target_changed")
+
+    verify()
+    counts = history(root, head, private)
+    counts.update(audit(root, repo, private))
+    verify()
+    git(root, "push", "--no-follow-tags", "--recurse-submodules=no", "origin", head+":"+target)
+    return counts
+
+
+def run():
+    import argparse
+    from gate import repository
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("action")
+    args = parser.parse_args()
+    root = args.root.resolve()
+    repo = repository(root)
+    private = terms(root)
+    data = json.load(sys.stdin)
+    if args.action == "staged" and isinstance(data, str) and data.strip():
+        return staged(root, data, private)
+    if args.action == "history":
+        return history(root, data, private)
+    if args.action == "audit":
+        return {**history(root, data, private), **audit(root, repo, private)}
+    if args.action == "push":
+        return push(root, repo, data, private)
+    if args.action == "github":
+        return github(root, repo, data, private)
+    if args.action == "check" and isinstance(data, str) and data.strip():
+        check(data, private)
+        return {"ok": True}
+    raise Blocked("invalid_input")
+
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    try:
+        print(json.dumps(run()))
+    except Exception as e:
+        reason = str(e) if isinstance(e, Blocked) else "check_or_operation_failed"
+        print(json.dumps(dict(stop="privacy_blocked", category=reason)))
+        sys.exit(1)

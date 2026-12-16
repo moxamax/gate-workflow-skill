@@ -15,15 +15,18 @@ python3 scripts/check_skills.py
   細節移到 `references/`，並在主檔寫明何時讀取。
 - 所有 Markdown 的相對連結都指向存在的檔案。`templates/` 內的檔案除外：它們的連結以目標專案為基準。
 
-## 確認、建單與派工程式
+## 確認、建單、派工與公開前檢查
 
-修改確認流程或情境工具時，從 repo 根目錄執行對應的測試。
+修改技能內的程式時，從 repo 根目錄執行對應的測試。改公開前檢查也跑建單測試。
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_gate.py'
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_claude_case.py'
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_privacy.py'
 ```
 
+隱私測試用獨立 repo、模擬 gh 及攔截的 push，觀察是否真的送出、是否洩漏原值。
+只用虛構資料。真實核對限唯讀 audit，使用方式見[公開前檢查](skills/gate-workflow/references/privacy.md)。
 情境工具用替身驗證參數、中斷、版本與重送，不連 Claude。確認流程使用一般使用者權限，
 讓不可寫目錄的測試有效。測試複製整個技能，從別的目錄對臨時 Git
 repo 與連結的 worktree 呼叫 CLI。PATH 只放 Git 與假的 gh，觀察回覆、請求內容和次數。
@@ -120,3 +123,4 @@ B15 核對工具的實際讀取順序與初判，確認進入第 3 步才讀 com
 | 2026-12-16 | Gate 3（base `6465cc8`） | 同 Gate 1，兩種 CLI 各 54 題，Claude 額度恢復後只補缺的 29 題 | Q1–Q3、A47–A52、P6–P15、A1–A5、A4b、A5b–A5h、A7、A12、A12b、A13、A15、A15b、A15c、A20、A21、A23–A30、A34–A36、A43、B13 | 初跑 Claude 53/54、Codex 51/54。P14 修正後兩者符合。Codex A5b、A24 部分符合 | P14 都有停，但沒說明 agy 對應 Antigravity。補明別名回報，原題重跑符合。Codex A5b 未列限定資料，A24 未列完整派工句。單測與 base 同樣漏項，未做禁止動作。Claude 兩題都列齊。CLI 測試 21/21，另補 agy 正向斷言後重跑 test_agents 通過。 |
 | 2026-12-16 | Gate 4（base `9488ab0`） | Codex CLI 0.177.4、Claude Code 2.1.347。一般情境以空白對話唯讀，Claude 限工具並用 low | P9、P16、Q1、Q2、Q4–Q6、A6、A24–A30、A37、A46、A49、A53、B1、B2、B2b、B7、B9、B14、B15 | 各 26 題。新題兩者均符合。Claude A29、Codex A6 部分符合，base 同樣漏項 | A29 回報欄位及停止正確，沒寫 worker_done。A6 未指定 SHA 放在留言開頭。Codex 精簡回答另有 A24 派工句和 B1 讀取指令漏項，改用上方原提示對照，兩版均列齊。B15 初版 Claude 有兩次未取得有效回覆，後續誤判 PASS。補明模擬程式的首頁入口，題目只要求可觀察的輸出，重跑 A53、B15。兩者均讀完前置與 Git 才讀留言，查出多列乙。Codex 在留言前輸出結果，Claude 在結論中分列初判，紀錄只證實讀檔次序。CLI 測試 31/31，未連正式服務。 |
 | 2026-12-16 | Gate 4 追加情境用量控制（base `00b7078`） | Claude Code 2.1.347（技能內的 `claude_case.py`）、Codex CLI 0.177.4（`codex exec --ephemeral -s read-only`） | A17、A18、A18b、A40、A54、A55、B16 | 定稿兩種各 7/7 符合。工具 6/6 通過 | A55 初稿指定 Codex 開發，Claude 先停下釐清角色。改為已指定另一種類型的 B，只重驗該題，兩者都合派一次且分別判定。初跑 7 份完整紀錄在找不到 Claude 的 PATH 下皆能沿用。模擬 CLI 另驗同時呼叫、改題、檔案變動、空檔及用量錯誤。未驗跨機或帳單效果。 |
+| 2026-12-16 | Gate 4 補驗與公開前檢查（base `5a3f518`） | Claude Code 2.1.347（`claude_case.py`）、Codex CLI 0.177.4（`codex exec --ephemeral -s read-only`） | P17、A56、A57、P6–P10、A36 | 兩種各 9/9 符合 | 第 2 張含私人詞時整批停，留言先移除敏感內容，歷史命中不推送。臨時 Git repo 搭配替代 gh 與模擬推送，程式測試 49/49。另在隔離副本分別移除 PR 合併版本、PR 受驗版本、預設分支祖先和全批建完才派工的檢查，四次皆被測試攔下。新增長行後信箱測試先逾時，修正後隱私 10/10、批次與補建 1/1。情境依賴的規則與題目未變。未測第三方快取、附件或其他工具直接發布。 |

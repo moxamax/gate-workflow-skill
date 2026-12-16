@@ -165,6 +165,21 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.approve(plan), result)
         self.assertEqual(self.posts(), [dict(title="顯示清單", body=plan["issues"][0]["body"])])
 
+    def test_privacy_before_batch_and_retry(self):
+        terms = self.database().parent / "private-terms.txt"
+        draft = self.batch(2)
+        data = self.batch_confirm(draft)
+        terms.write_text("交付 2\n")
+        self.assertEqual(self.run_gate("step", data, ok=False)["stop"], "privacy_blocked")
+        self.assertEqual(self.posts(), [])
+        terms.write_text("另一個專案\n")
+        self.run_gate("step", data, LOST="1", ok=False)
+        permit = self.run_gate("step", data, ok=False)
+        retry = dict(data, permit=permit, accept=permit["risk"], reply="new")
+        terms.write_text("案例 1\n")
+        self.assertEqual(self.run_gate("retry", retry, ok=False)["stop"], "privacy_blocked")
+        self.assertEqual(len(self.posts()), 1)
+
     def test_scan(self):
         plan = self.ready()
         item = dict(plan["issues"][0], number=9, state="open")
@@ -593,10 +608,25 @@ class GateTest(unittest.TestCase):
         self.assertEqual(len(self.posts()), 2)
         self.run_gate("dispatch", dict(self.first, plan=plan), ok=False)
 
-    def built(self, method="merge"):
+    def start_main(self):
         self.git("symbolic-ref", "HEAD", "refs/heads/main")
         self.base_sha = self.commit("initial")
         (self.base / "tip").write_text(self.base_sha)
+
+    def test_dispatch_before_last_issue_is_sent(self):
+        self.start_main()
+        data = self.batch_confirm(self.batch(3))
+        self.run_gate("step", data)
+        result = self.run_gate("step", data)
+        self.assertEqual([item["state"] for item in result["items"]],
+                         ["verified", "verified", "unsent"])
+        self.assertEqual(self.run_gate("dispatch", self.first, ok=False)["stop"], "out_of_order")
+        self.assertEqual(self.run_gate("lookup", dict(issue=41))["state"], "idle")
+        self.run_gate("step", data)
+        self.assertTrue(self.run_gate("dispatch", self.first)["send"])
+
+    def built(self, method="merge"):
+        self.start_main()
         draft = self.batch(2)
         draft["issues"][0]["method"] = method
         self.data = self.batch_confirm(draft)
@@ -668,6 +698,20 @@ class GateTest(unittest.TestCase):
         self.assertEqual(sent["ticket"]["requires"],
                          [dict(ordinal=1, issue=41, merge=self.merge)])
 
+    def test_delivery_outside_main(self):
+        self.worked()
+        self.update_first(state="closed")
+        self.git("switch", "-q", "-c", "side", self.base_sha)
+        self.git("-c", "user.name=Tester", "-c", "user.email=test@example.invalid",
+                 "merge", "-q", "--no-ff", "work", "-m", "separate delivery")
+        side = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "main")
+        self.assertNotEqual(side, self.merge)
+        self.assertEqual(self.git("rev-parse", side+"^2"), self.head)
+        self.run_gate("deliver", dict(self.report, merge=side), ok=False)
+        self.assertEqual(self.run_gate("next", self.data)["action"], "wait")
+        self.assertEqual(self.run_gate("deliver", self.report)["state"], "delivered")
+
     def test_pr_and_manual(self):
         self.worked("pr")
         pr = dict(number=9, state="open", head=dict(sha=self.head), merged_at=None,
@@ -681,11 +725,15 @@ class GateTest(unittest.TestCase):
         done = dict(self.report, pr=9)
         self.run_gate("deliver", done, ok=False)
         pr.update(state="closed", merged_at="now", merge_commit_sha=self.base_sha)
+        self.update_first(state="closed")
         pr_file.write_text(json.dumps(pr))
-        self.run_gate("deliver", done, ok=False)
+        self.assertEqual(self.run_gate("deliver", done, ok=False)["stop"], "not_merged")
         pr["merge_commit_sha"] = self.merge
+        pr_file.write_text(json.dumps(dict(pr, head=dict(sha=self.base_sha))))
+        self.assertEqual(self.run_gate("deliver", done, ok=False)["stop"], "pr_mismatch")
         pr_file.write_text(json.dumps(pr))
-        self.run_gate("deliver", done, ok=False)
+        self.update_first(state="open")
+        self.assertEqual(self.run_gate("deliver", done, ok=False)["stop"], "closure_mismatch")
         self.update_first(body="## 人工確認\n- [ ] G1-AC2 易讀性\n\n" +
                           self.data["plan"]["issues"][0]["body"])
         self.run_gate("deliver", done)

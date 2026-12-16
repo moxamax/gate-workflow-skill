@@ -11,6 +11,9 @@ import subprocess
 import sys
 import uuid
 
+sys.dont_write_bytecode = True
+import privacy
+
 
 class Stop(Exception):
     pass
@@ -611,6 +614,10 @@ def create(db, lock, root, plan, item, timeout, retry=None):
             report = risk_report(plan, ordinal, attempt)
             record(db, plan, ordinal, attempt["token"], checked=digest(report))
             raise Stop(report)
+        try:
+            privacy.check_issues(root, plan["issues"])
+        except privacy.Blocked as e:
+            raise Stop(dict(stop="privacy_blocked", category=str(e)))
         token = reserve(db, plan, ordinal, attempt, **extra)
         number = send(db, lock, plan, item, token, timeout)
         check_issue(plan["repo"], number, content(item))

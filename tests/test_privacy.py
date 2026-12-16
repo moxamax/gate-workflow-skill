@@ -1,0 +1,175 @@
+"""Black-box checks in an isolated repository with a recording gh substitute."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+class PrivacyTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        self.root = self.base / "project"
+        self.root.mkdir()
+        self.cli = shutil.copytree(Path(__file__).resolve().parents[1]/"skills/gate-workflow",
+                                   self.base/"installed")/"scripts/privacy.py"
+        (self.base/"git").symlink_to(shutil.which("git"))
+        gh = self.base/"gh"
+        gh.write_text("#!" + sys.executable + "\n" + r'''
+from pathlib import Path
+import json, sys
+args = sys.argv[1:]
+if "--input" in args:
+    Path("write").write_text(json.dumps([args, json.load(sys.stdin)]))
+    print('{"number":8,"id":123}')
+elif args[3]=="graphql" and "object(oid:" in args[-1]:
+    print(json.dumps(dict(data=dict(repository=dict(old0={} if Path("still-live").exists() else None)))))
+elif args[3]=="graphql":
+    node=dict(userContentEdits=dict(totalCount=0, nodes=[]))
+    if Path("revision").exists():
+        node["userContentEdits"]=dict(totalCount=1, nodes=[dict(deletedAt=None, diff="BlueExample")])
+    print(json.dumps(dict(data=dict(nodes=[node]))))
+elif args[3]=="repos/example/demo":
+    print('{"full_name":"example/demo","visibility":"public"}')
+elif "issues/comments" in args[3] and Path("leak").exists():
+    print('[{"body":"BlueExample"}]')
+elif "/issues?" in args[3]:
+    print('[{"node_id":"X", "body":"ok"}]')
+elif "secret-scanning" in args[3] and Path("alert").exists():
+    print('[{"state":"open"}]')
+else:
+    print("[]")
+''')
+        gh.chmod(0o700)
+        self.env = dict(PATH=str(self.base), HOME=str(self.base/"PersonZero"),
+                        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        self.git("init", "-q")
+        self.git("config", "user.name", "Example")
+        self.git("config", "user.email", "example@users.noreply.github.com")
+        self.git("remote", "add", "origin", "https://github.com/example/demo.git")
+        self.terms = self.root/".git/gate-workflow/private-terms.txt"
+        self.terms.parent.mkdir()
+        self.terms.write_text("BlueExample\n")
+        self.post = self.root/"write"
+        self.git("commit", "--allow-empty", "-qm", "first")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, env=self.env, text=True).strip()
+
+    def call(self, action, body, ok=True):
+        result = subprocess.run([sys.executable, "-B", self.cli, "--root", self.root, action],
+                                cwd=self.base, input=json.dumps(body), capture_output=True,
+                                text=True, env=self.env, timeout=15)
+        self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, "")
+        return json.loads(result.stdout)
+
+    def test_github_blocks_and_redacts(self):
+        for value in ["PersonZero", "BlueExample", "%42lueExample", "Someone"+"@mail.test",
+                      "/Us"+"ers/other/repo", "ctx_"+"123456789", "ghp_"+"t"*32]:
+            payload = dict(action="comment", number=1, body=value)
+            result = self.call("github", payload, False)
+            self.assertEqual(result["stop"], "privacy_blocked")
+            self.assertNotIn(value, str(result))
+            self.assertFalse(self.post.exists())
+
+    def test_long_line_before_email(self):
+        value = "a" * 131072 + " someone" + "@mail.test"
+        self.assertEqual(self.call("check", value, False)["category"], "email")
+
+    def test_checked_github_payload(self):
+        result = self.call("github", dict(action="comment", number=3, body="通過"))
+        self.assertEqual(result["id"], 123)
+        args, sent = json.loads(self.post.read_text())
+        self.assertIn("repos/example/demo/issues/3/comments", args)
+        self.assertEqual(sent, dict(body="通過"))
+
+    def test_index_metadata_and_filenames(self):
+        self.call("staged", "BlueExample", False)
+        self.git("config", "user.email", "someone"+"@mail.test")
+        self.call("staged", "ok", False)
+        self.git("config", "user.email", "example@users.noreply.github.com")
+        (self.root/"note").write_text("BlueExample")
+        self.git("add", "--", "note")
+        (self.root/"note").write_text("clean")
+        self.call("staged", "ok", False)
+        self.git("add", "--", "note")
+        self.assertTrue(self.call("staged", "ok")["ok"])
+        self.git("mv", "note", "BlueExample")
+        self.call("staged", "ok", False)
+
+    def test_earlier_commits_are_in_scope(self):
+        path = self.root/"note"
+        for value in ("first", "BlueExample", "clean"):
+            path.write_text(value)
+            self.git("add", "--", "note")
+            self.git("commit", "-qm", "change")
+        head = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.call("history", head, False)["category"], "private_term")
+        self.terms.write_text("SomethingElse\n")
+        self.assertEqual(self.call("history", head)["commits"], 4)
+
+    def test_publish_checks_titles_and_excludes_unrelated_operations(self):
+        for payload in (dict(action="edit", number=1, title="BlueExample"),
+                        dict(action="pr", title="ok", body="ok", head="BlueExample", base="main"),
+                        dict(action="comment", number=True, body="ok"),
+                        dict(action="issue", title="ok", body="ok", labels=["other"])):
+            self.call("github", payload, False)
+            self.assertFalse(self.post.exists())
+
+    def test_audit_checks_live_edits_and_alerts(self):
+        head = self.git("rev-parse", "HEAD")
+        for marker in ["leak", "revision", "alert"]:
+            (self.root/marker).touch()
+            self.call("audit", head, False)
+            (self.root/marker).unlink()
+        self.assertEqual(self.call("audit", head)["commits"], 1)
+        self.assertFalse(self.post.exists())
+
+    def test_audit_rechecks_removed_commits_when_configured(self):
+        head = self.git("rev-parse", "HEAD")
+        self.terms.with_name("removed-commits.txt").write_text("a"*40+"\n")
+        (self.root/"still-live").touch()
+        self.assertEqual(self.call("audit", head, False)["category"], "old_commit_accessible")
+        (self.root/"still-live").unlink()
+        self.assertEqual(self.call("audit", head)["unresolved_old_commits"], 1)
+
+    def test_binary_and_credential_files_need_review(self):
+        for name, value in (("photo", b"abc\0x"), (".env", b"value")):
+            (self.root/name).write_bytes(value)
+            self.git("add", "--", name)
+            self.call("staged", "ok", False)
+            self.git("rm", "--cached", "-q", "--", name)
+
+    def test_push_stops_before_writing_and_pins_the_sha(self):
+        shim = self.base / "git"
+        real = str(shim.resolve())
+        shim.unlink()
+        shim.write_text("#!" + sys.executable + "\n" + r'''
+import json, os, sys
+from pathlib import Path
+if "push" in sys.argv[1:]:
+    Path(__file__).with_name("attempt").write_text(json.dumps(sys.argv[1:]))
+else:
+    os.execv(REAL, ["git", *sys.argv[1:]])
+'''.replace("REAL", repr(real)))
+        shim.chmod(0o700)
+        log = self.base/"attempt"
+        data = dict(head=self.git("rev-parse", "HEAD"), branch=self.git("branch","--show-current"))
+        self.git("remote", "set-url", "--push", "origin", "https://github.com/example/other.git")
+        self.call("push", data, False)
+        self.git("remote", "set-url", "--push", "origin", "https://github.com/example/demo.git")
+        self.call("push", dict(data, head="0"*40), False)
+        (self.root/"leak").touch()
+        self.call("push", data, False)
+        (self.root/"leak").unlink()
+        self.assertFalse(log.exists())
+        self.call("push", data)
+        args = json.loads(log.read_text())
+        self.assertEqual(args[-1], data["head"] + ":refs/heads/" + data["branch"])
+        self.assertNotIn("--force", args)
