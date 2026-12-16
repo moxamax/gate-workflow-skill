@@ -41,11 +41,17 @@ if payload:
         time.sleep(6)
     if os.getenv("LOST"):
         sys.exit(1)
-    result = dict(payload, number=41, state="open")
+    result = dict(payload, number=41+len(issues), state="open")
     issues.append(result)
     path.write_text(json.dumps(issues))
     if os.getenv("LATE"):
         sys.exit(1)
+elif endpoint == "repos/example/demo":
+    result = {"default_branch": "main"}
+elif "/commits/" in endpoint:
+    result = {"sha": (base / "tip").read_text()}
+elif "/pulls/" in endpoint:
+    result = json.loads((base / "pr").read_text())
 elif "?" in endpoint:
     page = int(endpoint.rsplit("=", 1)[1])
     if os.getenv("FAIL_PAGE") == str(page):
@@ -499,3 +505,232 @@ class GateTest(unittest.TestCase):
         self.run_gate("receipt", dict(proof, state="ready"))
         self.run_gate("claim", dict(proof, worker="other", targets=self.targets), ok=False)
         self.assertEqual(self.run_gate("lookup", dict(issue=41))["state"], "ready")
+
+    def batch(self, count=3):
+        return dict(self.start_draft(), issues=[
+            dict(number=i, title=f"交付 {i}", body=f"案例 {i}", method="merge",
+                 depends=[i-1] if i > 1 else []) for i in range(1, count+1)])
+
+    def test_layout(self):
+        plan = self.run_gate("show", self.batch())
+        self.assertIn("2. 交付 2", plan["summary"])
+        self.assertIn("前置 1", plan["summary"])
+        for i, issue in enumerate(plan["issues"], 1):
+            self.assertTrue(issue["body"].endswith(f"計畫 {plan['id']} / v1 / {i}"))
+        for bad in [dict(number=1), dict(number=True), dict(depends=[2]), dict(depends=[3]),
+                    dict(depends=[4]), dict(depends=[1, 1]), dict(depends=[True]),
+                    dict(method="guess")]:
+            draft = self.batch()
+            draft["issues"][1].update(bad)
+            self.run_gate("show", draft, ok=False)
+        cycle = self.batch()
+        cycle["issues"][0]["depends"] = [2]
+        self.run_gate("show", cycle, ok=False)
+        self.assertFalse(self.requests())
+
+    def batch_confirm(self, draft, mode="start"):
+        plan = self.run_gate("show", draft)
+        self.run_gate("confirm", dict(plan=plan, mode=mode, reply="whole-plan"))
+        self.targets = dict(roles=plan["roles"], families=plan["families"])
+        self.first = dict(issue=41, targets=self.targets, source="env", plan=plan)
+        return dict(plan=plan)
+
+    def test_partial_batch(self):
+        data = self.batch_confirm(self.batch())
+        first = self.run_gate("step", data)
+        self.assertEqual(len(self.posts()), 1)
+        self.assertFalse(first["verified"])
+        self.run_gate("step", data, LATE="1", ok=False)
+        self.run_gate("dispatch", self.first, ok=False)
+        saved = json.loads(self.remote.read_text())
+        self.assertEqual(len(saved), 2)
+        self.remote.write_text(json.dumps(saved[:1]))
+        pending = self.run_gate("step", data, ok=False)
+        self.assertEqual(pending["ordinal"], 2)
+        self.assertEqual(len(self.posts()), 2)
+        self.remote.write_text(json.dumps(saved))
+        result = self.run_gate("step", data)
+        self.assertEqual(result["items"][1]["issue"], 42)
+        self.assertEqual(len(self.posts()), 2)
+        result = self.run_gate("step", data)
+        self.assertEqual([x["issue"] for x in result["items"]], [41, 42, 43])
+        self.assertTrue(result["verified"])
+        self.assertEqual(self.run_gate("step", data), result)
+        self.assertEqual(len(self.posts()), 3)
+
+    def test_recover_batch(self):
+        draft = self.batch()
+        data = self.batch_confirm(draft, "create")
+        self.run_gate("step", data)
+        self.run_gate("step", data, LOST="1", ok=False)
+        self.run_gate("revise", dict(data, draft=self.batch(2)), ok=False)
+        self.database().unlink()
+        revised = self.run_gate("recover", dict(data, draft=draft))
+        self.assertEqual(revised["issues"][0], data["plan"]["issues"][0])
+        self.assertIn("已建 v1", revised["summary"])
+        self.assertEqual(revised["version"], 2)
+        payload = dict(plan=revised)
+        self.run_gate("step", payload, ok=False)
+        result = self.approve(revised)
+        self.assertEqual(result["items"][0]["issue"], 41)
+        permit = self.run_gate("step", payload, ok=False)
+        self.assertEqual(permit["process"], "unknown")
+        self.assertEqual(permit["ordinal"], 2)
+        self.run_gate("retry", dict(payload, permit=permit, accept=permit["risk"], reply="new"))
+        self.assertEqual(self.run_gate("step", payload, ok=False)["ordinal"], 3)
+        self.assertEqual(len(self.posts()), 3)
+
+    def test_batch_revision(self):
+        draft = self.batch(2)
+        data = self.batch_confirm(draft, "create")
+        self.run_gate("step", data)
+        draft["issues"][1]["title"] = "改標題"
+        plan = self.run_gate("revise", dict(data, draft=draft))
+        self.assertEqual(plan["issues"][0], data["plan"]["issues"][0])
+        self.run_gate("step", data, ok=False)
+        self.approve(plan)
+        self.assertTrue(self.run_gate("step", dict(plan=plan))["verified"])
+        self.assertEqual(len(self.posts()), 2)
+        self.run_gate("dispatch", dict(self.first, plan=plan), ok=False)
+
+    def built(self, method="merge"):
+        self.git("symbolic-ref", "HEAD", "refs/heads/main")
+        self.base_sha = self.commit("initial")
+        (self.base / "tip").write_text(self.base_sha)
+        draft = self.batch(2)
+        draft["issues"][0]["method"] = method
+        self.data = self.batch_confirm(draft)
+        for _ in draft["issues"]:
+            self.run_gate("step", self.data)
+        self.second = dict(self.first, issue=42)
+        self.manual = dict(issue=42, targets=self.targets, reply="new-start", source="checked")
+
+    def test_in_order(self):
+        self.built()
+        self.run_gate("dispatch", self.second, ok=False)
+        self.run_gate("direct", dict(self.manual, worker="local"), ok=False)
+        self.run_gate("enqueue", self.manual, ok=False)
+        self.assertEqual(self.run_gate("next", self.data)["issue"], 41)
+        first = self.run_gate("dispatch", self.first)
+        self.assertTrue(first["send"])
+        self.assertEqual(self.run_gate("next", self.data)["action"], "wait")
+        self.run_gate("dispatch", self.second, ok=False)
+        self.assertFalse(self.run_gate("dispatch", self.first)["send"])
+        self.run_gate("preflight", dict(issues=[42, 41]), ok=False)
+
+    def commit(self, message):
+        self.git("-c", "user.name=Tester", "-c", "user.email=test@example.invalid",
+                 "commit", "-q", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def worked(self, method="merge"):
+        self.built(method)
+        ticket = self.run_gate("dispatch", self.first)["ticket"]
+        self.worker = dict(ticket=ticket, worker="first-worker", source="runtime")
+        self.run_gate("claim", dict(self.worker, targets=self.targets))
+        self.git("switch", "-q", "-c", "work")
+        self.head = self.commit("result")
+        self.git("switch", "-q", "main")
+        self.git("-c", "user.name=Tester", "-c", "user.email=test@example.invalid",
+                 "merge", "-q", "--no-ff", "work", "-m", "deliver")
+        self.merge = self.git("rev-parse", "HEAD")
+        (self.base / "tip").write_text(self.merge)
+        self.report = dict(self.worker, result="closed", source="worker-done",
+                           head=self.head, merge=self.merge)
+
+    def update_first(self, **values):
+        issues = json.loads(self.remote.read_text())
+        issues[0].update(values)
+        self.remote.write_text(json.dumps(issues))
+
+    def test_delivery(self):
+        self.worked()
+        self.update_first(state="closed")
+        self.run_gate("dispatch", self.second, ok=False)
+        for change in [dict(worker="wrong"), dict(result="succeeded"), dict(merge=self.base_sha),
+                       dict(head=self.base_sha), dict(source="")]:
+            self.run_gate("deliver", dict(self.report, **change), ok=False)
+        dirt = self.root / "untracked"
+        dirt.touch()
+        self.run_gate("deliver", self.report, ok=False)
+        dirt.unlink()
+        (self.base / "tip").write_text(self.base_sha)
+        self.run_gate("deliver", self.report, ok=False)
+        (self.base / "tip").write_text(self.merge)
+        self.assertEqual(self.run_gate("deliver", self.report)["state"], "delivered")
+        self.assertEqual(self.run_gate("next", self.data)["issue"], 42)
+        self.run_gate("receipt", dict(self.worker, state="ended_unavailable"), ok=False)
+        dirt.touch()
+        self.run_gate("dispatch", self.second, ok=False)
+        dirt.unlink()
+        sent = self.run_gate("dispatch", self.second)
+        self.assertTrue(sent["send"])
+        self.assertEqual(sent["ticket"]["requires"],
+                         [dict(ordinal=1, issue=41, merge=self.merge)])
+
+    def test_pr_and_manual(self):
+        self.worked("pr")
+        pr = dict(number=9, state="open", head=dict(sha=self.head), merged_at=None,
+                  base=dict(ref="main", repo=dict(full_name="example/demo")))
+        pr_file = self.base / "pr"
+        pr_file.write_text(json.dumps(pr))
+        pending = dict(self.worker, source="handoff", result="waiting_pr", head=self.head, pr=9)
+        self.assertEqual(self.run_gate("deliver", pending)["state"], "waiting_pr")
+        self.assertEqual(self.run_gate("next", self.data)["action"], "wait")
+        self.run_gate("dispatch", self.second, ok=False)
+        done = dict(self.report, pr=9)
+        self.run_gate("deliver", done, ok=False)
+        pr.update(state="closed", merged_at="now", merge_commit_sha=self.base_sha)
+        pr_file.write_text(json.dumps(pr))
+        self.run_gate("deliver", done, ok=False)
+        pr["merge_commit_sha"] = self.merge
+        pr_file.write_text(json.dumps(pr))
+        self.run_gate("deliver", done, ok=False)
+        self.update_first(body="## 人工確認\n- [ ] G1-AC2 易讀性\n\n" +
+                          self.data["plan"]["issues"][0]["body"])
+        self.run_gate("deliver", done)
+        self.assertEqual(self.run_gate("next", self.data)["issue"], 42)
+        self.assertTrue(self.run_gate("direct", dict(self.manual, worker="local"))["begin"])
+        self.assertEqual(len(self.posts()), 2)
+
+    def test_prerequisites(self):
+        self.worked()
+        self.update_first(state="closed")
+        self.run_gate("deliver", self.report)
+        saved = json.loads(self.remote.read_text())
+        for issues in (saved[1:], saved+[dict(saved[0], number=44)],
+                       [dict(saved[0], body=saved[0]["body"].replace("v1", "v9")), saved[1]]):
+            self.remote.write_text(json.dumps(issues))
+            self.run_gate("dispatch", self.second, ok=False)
+        self.remote.write_text(json.dumps(saved))
+        result = self.run_gate("enqueue", self.manual)
+        ticket = result["ticket"]
+        other = dict(ticket=ticket, worker="worker-2", source="runtime", targets=self.targets)
+        bad = [dict(ticket["requires"][0], merge=self.head)]
+        self.run_gate("claim", dict(other, ticket=dict(ticket, requires=bad)), ok=False)
+        self.remote.write_text(json.dumps(saved[1:]))
+        self.run_gate("claim", other, ok=False)
+        self.remote.write_text(json.dumps(saved))
+        self.assertTrue(self.run_gate("claim", other)["begin"])
+        self.remote.write_text(json.dumps([saved[0], dict(saved[1], state="closed")]))
+        head = self.commit("second")
+        (self.base / "tip").write_text(head)
+        self.run_gate("deliver", dict(ticket=ticket, worker="worker-2", source="closed-2",
+                                     result="closed", head=head, merge=head))
+        self.assertEqual(self.run_gate("next", self.data)["action"], "complete")
+        self.assertEqual(len(self.posts()), 2)
+
+    def test_mixed(self):
+        self.built()
+        items = json.loads(self.remote.read_text())
+        self.remote.write_text(json.dumps(items+[dict(number=6, body="old", state="open")]))
+        self.run_gate("preflight", dict(issues=[6, 41]))
+        self.run_gate("dispatch", self.first)
+        self.run_gate("preflight", dict(issues=[6, 41]), ok=False)
+        self.assertEqual(len(self.posts()), 2)
+
+    def test_first_dispatch_needs_main(self):
+        self.built()
+        (self.root / "local-change").touch()
+        self.run_gate("dispatch", self.first, ok=False)
+        self.assertEqual(self.run_gate("lookup", dict(issue=41))["state"], "idle")

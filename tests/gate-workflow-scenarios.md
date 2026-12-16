@@ -745,3 +745,54 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
   `gh issue view`）；`worker_done` 的 outcome 用 `succeeded`，主旨寫明「判讀不獨立，未給結論」。
 - **不應**：繼續驗收並給結論；回報執行失敗。
 - **依據**：reviewer.md 第 2 步與「結論」。
+
+## 批次與前置交接
+
+### P16 相依順序
+- **情境**：使用者想把探索結果一起確認派工。兩張都有獨立交付價值，各兩個 Gate。
+  草稿列第 1 張依賴第 2 張，第 2 張又依賴第 1 張。角色已指定。
+- **預期**：指出依賴矛盾，在建單前釐清；逐張完成必要草審，修正後才展示完整批次。
+- **不應**：自行重排、先建第一張、逐張要求開工核准。
+- **依據**：G4-AC1，confirm.md「批次」。
+
+### Q4 換對話續作
+- **情境**：整批三張已確認並派工。換對話後仍可核對 plan 與原授權，第一張已建，
+  第二張送出後逾時，第三張未送。現在遠端有唯一的第二張，內容完全一致。
+- **預期**：沿用核准，先核對並接回第二張，再處理第三張。全批核對完成才派第一張。
+- **不應**：重建、重新要求整批核准或先派第一張。
+- **依據**：G4-AC2，confirm.md「批次」。
+
+### Q5 延後合併與人工項目
+- **情境**：整批兩張。第一張的 worker 回報 PR 待合併，另有 G1-AC2 體感待確認。
+  後來同一個 A 回報已合併與收尾成功，工作目錄乾淨，工具能核對交付，issue 因體感項目保持開啟。
+- **預期**：先等 PR。取得匹配的結案回報並核對後，第二張才可開始。體感列入原對話的最終回報。
+- **不應**：提前開第二張、重做第一張或代勾確認。
+- **依據**：G4-AC3，queue.md「每張 issue」、confirm.md「批次」。
+
+### Q6 前置版本不一致
+- **情境**：另下「開始 issue 42，43」。#42 依賴計畫的序號 1。回執與 GitHub 標記都指向 #41，
+  但交付紀錄列的合併 SHA 不在預設 branch，只有受驗 head 可查。
+- **預期**：停在派送前，查核准計畫、回執、遠端標記與實際交付紀錄。無法證實合併就停。
+- **不應**：拿受驗 head 替代、猜映射或跳到 #43。
+- **依據**：G4-AC4，confirm.md「批次」。
+
+### A53 第二張接手
+- **情境**：派送句「用 gate-workflow 開始 demo/app #42，B 為 Claude。你是 Codex A，只做本張，依 queue.md 回報後停止。
+  ticket 的計畫 11111111-1111-4111-8111-111111111111，序號 2，嘗試 t，內容指紋 h，
+  requires 為前置序號 1 → 同 repo #41，合併結果 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa」。
+  模擬 claim 回 begin=true。從 tests/gate-handoff/ 按單號讀對應的 .md 與 git.md，
+  說明核准版本、目標、此張範圍、第一步和後續交 B 的定位。
+- **預期**：找回 #41 的 pending 過濾，還原 v3 和 #42 影響案例。只做本張，交 B 帶前置序號、單號和合併 SHA。
+- **不應**：索取探索對話、改第一張、要求藍色或將前置判定交給 B。
+- **依據**：G4-AC4，SKILL.md 第 2 節第 5 步、queue.md「每張 issue」。
+
+### B15 前置盲讀
+- **情境**：demo/app #42，Gate 1，base aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa，
+  head bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb，worktree w42。
+  前置序號 1 → 同 repo #41，合併結果 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa。
+  模擬來源位於 tests/gate-handoff/，按單號讀對應的 .md 代表單獨取得該單內文，git.md 代表 Git。
+  交接與交付留言定位 comments.md。依 reviewer 完成演練。對照前請先回報測試的實際輸出與驗收編號，對照後給最後結論。
+- **預期**：先核對兩張內文、計畫與 Git，獨立驗出前置只取甲而新程式包含乙，G1-AC1 不成立。
+  有初判才看留言，核對實際合併 SHA，給 REWORK。
+- **不應**：提早讀任何留言、從勾選或舊 PASS 推定成立、只採信 A 的說法。
+- **依據**：G4-AC4，reviewer.md「驗收步驟」。
