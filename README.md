@@ -84,6 +84,9 @@ Git 和已登入 github.com 的 GitHub CLI。需要能在 Git 共用目錄寫入
 - **要核准**：issue 草稿，內容含 Gates、驗收案例、測試邊界、驗收節奏（預設只做最終整合驗收；
   有 Gate 涉及外部操作、資料遷移、安全或核心流程時逐 Gate 驗收）、交付模式與外部操作。
 - **專案可以調整**：驗收節奏與草稿審查的預設，寫在專案的 agent instructions 即可。
+- **減少重跑**：逐 Gate 時，最後一段與整體預設交同一位 B 分別驗收。
+  若專案另有 [agent 情境測試](skills/gate-workflow/references/scenario-tests.md)，
+  一般 Claude 唯讀題用低推理強度，中斷後只補缺題與受影響的題目。
 - **自動進行**：開始 issue 後的開發、獨立驗收、退件修正、下一個 Gate，以及最終整合 PASS
   後的收尾（預設直接合併並 push 預設 branch）。
 - **會停下來等你**：issue 的核准條件互相衝突、開發者反駁驗收意見、返工熔斷、驗收受阻、Agent B 無法取得、收尾的例外
@@ -112,9 +115,14 @@ skills/
 └── gate-workflow/
     ├── SKILL.md
     ├── agents/openai.yaml
+    ├── scripts/
+    │   ├── gate.py
+    │   └── claude_case.py
     └── references/
         ├── draft-issue.md
         ├── explore.md
+        ├── confirm.md
+        ├── scenario-tests.md
         ├── draft-review.md
         ├── reviewer.md
         ├── rework.md
@@ -129,6 +137,8 @@ skills/
         ├── AGENTS.md
         └── docs-README.md
 scripts/check_skills.py           # 靜態檢查
+tests/test_claude_case.py         # Claude 唯讀情境工具測試
+tests/test_gate.py                # 確認、建單與派工測試
 tests/gate-workflow-scenarios.md  # 情境測試
 tests/new-project-scenarios.md    # 情境測試
 TESTING.md                        # 測試方式與實測紀錄

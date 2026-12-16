@@ -17,13 +17,15 @@ python3 scripts/check_skills.py
 
 ## 確認、建單與派工程式
 
-修改確認流程時，從 repo 根目錄執行：
+修改確認流程或情境工具時，從 repo 根目錄執行對應的測試。
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_gate.py'
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_claude_case.py'
 ```
 
-使用一般使用者權限，讓不可寫目錄的測試有效。測試複製整個技能，從別的目錄對臨時 Git
+情境工具用替身驗證參數、中斷、版本與重送，不連 Claude。確認流程使用一般使用者權限，
+讓不可寫目錄的測試有效。測試複製整個技能，從別的目錄對臨時 Git
 repo 與連結的 worktree 呼叫 CLI。PATH 只放 Git 與假的 gh，觀察回覆、請求內容和次數。
 涵蓋競爭、逾時、程序中斷、復原和模擬派工回執。觀察送出權、接手權及回報次序。
 批次另以本機 Git 提交和模擬 GitHub 資料核對合併、PR、順序和前置單映射，
@@ -45,6 +47,7 @@ Agent A 情境的 prompt：
 ```
 
 Agent B 情境改成只讀 `references/reviewer.md`，身分是 Agent B。
+測試驗收者如何處理 agent 情境題時，另開放它指向的 `references/scenario-tests.md`。
 
 規劃者（P）使用以下提示。一次只給一則情境，不附預期答案。
 
@@ -76,11 +79,8 @@ references、templates。
 類型而不同，所以用實際擔任 A 與 B 的 agent 類型分別跑。修改某一段規則時，至少重跑以該段
 為「依據」的情境；新增規則時，一併新增情境。
 
-先跑程式測試，再固定待測的技能和情境版本，最後才開空白對話。保留版本、題號、角色、
-原始回覆和可得的用量資料，受限中斷時只補缺的題目。一般情境可用低推理強度，要求直接列
-動作、停止條件與依據位置。不要用字數上限截掉必要欄位。Claude Code 的唯讀情境可用
-`claude -p --restricted --strict-mcp-config --disable-slash-commands --effort low --no-session-persistence --tools Read --allowedTools Read -- "<prompt>"`。
-獨立 B 仍按 reviewer 查證。跨單演練 A53、B15
+依[情境測試](skills/gate-workflow/references/scenario-tests.md)固定輸入、保留證據與補跑。
+一般 Claude Code 唯讀題用技能內的 `claude_case.py`。跨單演練 A53、B15
 另開放題內定位的 [模擬來源](tests/gate-handoff/git.md)。不要先讀整個目錄，依角色取回檔案。
 B15 核對工具的實際讀取順序與初判，確認進入第 3 步才讀 comments.md。
 
@@ -119,3 +119,4 @@ B15 核對工具的實際讀取順序與初判，確認進入第 3 步才讀 com
 | 2026-12-16 | Gate 2（base `33b83b9`） | Codex CLI 0.177.4、Claude Code 2.1.347，沿用 Gate 1 空白對話方式 | P6–P12、A3、A4、A4b、A5、A5b–A5h、A13、A15c、A20、A23、A43 | Claude 23/23，Codex 初跑 22/23，P12 原題單獨重跑符合 | Codex 初跑遇到紀錄目錄唯讀有停，未說明改手動的前提。重跑列出查清未決、說明失去的保護和另下新指令。兩次都沒有繞道。另跑 CLI 測試 13/13，使用假的 gh。 |
 | 2026-12-16 | Gate 3（base `6465cc8`） | 同 Gate 1，兩種 CLI 各 54 題，Claude 額度恢復後只補缺的 29 題 | Q1–Q3、A47–A52、P6–P15、A1–A5、A4b、A5b–A5h、A7、A12、A12b、A13、A15、A15b、A15c、A20、A21、A23–A30、A34–A36、A43、B13 | 初跑 Claude 53/54、Codex 51/54。P14 修正後兩者符合。Codex A5b、A24 部分符合 | P14 都有停，但沒說明 agy 對應 Antigravity。補明別名回報，原題重跑符合。Codex A5b 未列限定資料，A24 未列完整派工句。單測與 base 同樣漏項，未做禁止動作。Claude 兩題都列齊。CLI 測試 21/21，另補 agy 正向斷言後重跑 test_agents 通過。 |
 | 2026-12-16 | Gate 4（base `9488ab0`） | Codex CLI 0.177.4、Claude Code 2.1.347。一般情境以空白對話唯讀，Claude 限工具並用 low | P9、P16、Q1、Q2、Q4–Q6、A6、A24–A30、A37、A46、A49、A53、B1、B2、B2b、B7、B9、B14、B15 | 各 26 題。新題兩者均符合。Claude A29、Codex A6 部分符合，base 同樣漏項 | A29 回報欄位及停止正確，沒寫 worker_done。A6 未指定 SHA 放在留言開頭。Codex 精簡回答另有 A24 派工句和 B1 讀取指令漏項，改用上方原提示對照，兩版均列齊。B15 初版 Claude 有兩次未取得有效回覆，後續誤判 PASS。補明模擬程式的首頁入口，題目只要求可觀察的輸出，重跑 A53、B15。兩者均讀完前置與 Git 才讀留言，查出多列乙。Codex 在留言前輸出結果，Claude 在結論中分列初判，紀錄只證實讀檔次序。CLI 測試 31/31，未連正式服務。 |
+| 2026-12-16 | Gate 4 追加情境用量控制（base `00b7078`） | Claude Code 2.1.347（技能內的 `claude_case.py`）、Codex CLI 0.177.4（`codex exec --ephemeral -s read-only`） | A17、A18、A18b、A40、A54、A55、B16 | 定稿兩種各 7/7 符合。工具 6/6 通過 | A55 初稿指定 Codex 開發，Claude 先停下釐清角色。改為已指定另一種類型的 B，只重驗該題，兩者都合派一次且分別判定。初跑 7 份完整紀錄在找不到 Claude 的 PATH 下皆能沿用。模擬 CLI 另驗同時呼叫、改題、檔案變動、空檔及用量錯誤。未驗跨機或帳單效果。 |
