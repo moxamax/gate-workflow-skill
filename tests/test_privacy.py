@@ -24,6 +24,7 @@ class PrivacyTest(unittest.TestCase):
 from pathlib import Path
 import json, sys
 args = sys.argv[1:]
+flags = Path(__file__).parent
 if "--input" in args:
     Path("write").write_text(json.dumps([args, json.load(sys.stdin)]))
     print('{"number":8,"id":123}')
@@ -31,16 +32,19 @@ elif args[3]=="graphql" and "object(oid:" in args[-1]:
     print(json.dumps(dict(data=dict(repository=dict(old0={} if Path("still-live").exists() else None)))))
 elif args[3]=="graphql":
     node=dict(userContentEdits=dict(totalCount=0, nodes=[]))
-    if Path("revision").exists():
+    if (flags/"revision").exists():
         node["userContentEdits"]=dict(totalCount=1, nodes=[dict(deletedAt=None, diff="BlueExample")])
-    print(json.dumps(dict(data=dict(nodes=[node]))))
+    nodes = [node, node] if (flags/"leak").exists() else [node]
+    print(json.dumps(dict(data=dict(nodes=nodes))))
 elif args[3]=="repos/example/demo":
+    if (flags/"dirty-during-audit").exists():
+        Path("changed").touch()
     print('{"full_name":"example/demo","visibility":"public"}')
-elif "issues/comments" in args[3] and Path("leak").exists():
-    print('[{"body":"BlueExample"}]')
+elif "issues/comments" in args[3] and (flags/"leak").exists():
+    print('[{"node_id":"Y","body":"BlueExample"}]')
 elif "/issues?" in args[3]:
     print('[{"node_id":"X", "body":"ok"}]')
-elif "secret-scanning" in args[3] and Path("alert").exists():
+elif "secret-scanning" in args[3] and (flags/"alert").exists():
     print('[{"state":"open"}]')
 else:
     print("[]")
@@ -124,10 +128,11 @@ else:
 
     def test_audit_checks_live_edits_and_alerts(self):
         head = self.git("rev-parse", "HEAD")
-        for marker in ["leak", "revision", "alert"]:
-            (self.root/marker).touch()
-            self.call("audit", head, False)
-            (self.root/marker).unlink()
+        for marker in [self.base/"leak", self.base/"revision", self.base/"alert"]:
+            marker.touch()
+            category = "secret_alert" if marker.name == "alert" else "private_term"
+            self.assertEqual(self.call("audit", head, False)["category"], category)
+            marker.unlink()
         self.assertEqual(self.call("audit", head)["commits"], 1)
         self.assertFalse(self.post.exists())
 
@@ -146,7 +151,7 @@ else:
             self.call("staged", "ok", False)
             self.git("rm", "--cached", "-q", "--", name)
 
-    def test_push_stops_before_writing_and_pins_the_sha(self):
+    def record_push(self):
         shim = self.base / "git"
         real = str(shim.resolve())
         shim.unlink()
@@ -159,17 +164,56 @@ else:
     os.execv(REAL, ["git", *sys.argv[1:]])
 '''.replace("REAL", repr(real)))
         shim.chmod(0o700)
-        log = self.base/"attempt"
-        data = dict(head=self.git("rev-parse", "HEAD"), branch=self.git("branch","--show-current"))
+        self.attempt = self.base/"attempt"
+        return dict(head=self.git("rev-parse", "HEAD"), branch=self.git("branch", "--show-current"))
+
+    def assert_push_blocked(self, data, category):
+        self.assertEqual(self.call("push", data, False),
+                         dict(stop="privacy_blocked", category=category))
+        self.assertFalse(self.attempt.exists())
+
+    def test_push_checks_remote_comments(self):
+        data = self.record_push()
+        (self.base/"leak").touch()
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assert_push_blocked(data, "private_term")
+
+    def assert_deleted_file_blocks_push(self, name, value):
+        (self.root/name).write_text(value)
+        self.git("add", "--", name)
+        self.git("commit", "-qm", "add note")
+        self.git("rm", "-q", "--", name)
+        self.git("commit", "-qm", "remove note")
+        data = self.record_push()
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assert_push_blocked(data, "private_term")
+
+    def test_push_checks_deleted_content(self):
+        self.assert_deleted_file_blocks_push("note", "BlueExample")
+
+    def test_push_checks_deleted_filename(self):
+        self.assert_deleted_file_blocks_push("BlueExample", "clean")
+
+    def test_push_rechecks_clean_tree_after_audit(self):
+        data = self.record_push()
+        (self.base/"dirty-during-audit").touch()
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assert_push_blocked(data, "target_changed")
+        self.assertTrue((self.root/"changed").exists())
+
+    def test_push_stops_before_writing_and_pins_the_sha(self):
+        old_head = self.git("rev-parse", "HEAD")
+        self.git("commit", "--allow-empty", "-qm", "second")
+        data = self.record_push()
         self.git("remote", "set-url", "--push", "origin", "https://github.com/example/other.git")
-        self.call("push", data, False)
+        self.assert_push_blocked(data, "target_changed")
         self.git("remote", "set-url", "--push", "origin", "https://github.com/example/demo.git")
-        self.call("push", dict(data, head="0"*40), False)
-        (self.root/"leak").touch()
-        self.call("push", data, False)
-        (self.root/"leak").unlink()
-        self.assertFalse(log.exists())
+        self.assert_push_blocked(dict(data, head=old_head), "target_changed")
+        self.assert_push_blocked(dict(data, branch=data["branch"]+"-other"), "target_changed")
+        (self.root/"untracked").touch()
+        self.assert_push_blocked(data, "target_changed")
+        (self.root/"untracked").unlink()
         self.call("push", data)
-        args = json.loads(log.read_text())
+        args = json.loads(self.attempt.read_text())
         self.assertEqual(args[-1], data["head"] + ":refs/heads/" + data["branch"])
         self.assertNotIn("--force", args)
