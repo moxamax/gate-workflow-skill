@@ -44,8 +44,8 @@ def main() -> int:
     for skill_md in sorted(ROOT.glob("skills/*/SKILL.md")):
         errors += check_skill(skill_md)
     for md in sorted(ROOT.glob("**/*.md")):
-        # templates/ 的連結以目標專案為基準，在這裡解析不到。
-        if ".git" not in md.parts and "templates" not in md.parts:
+        # templates/ 的連結以目標專案為基準，在這裡解析不到；tmp/ 是不進 Git 的暫存。
+        if not {".git", "templates", "tmp"} & set(md.relative_to(ROOT).parts):
             errors += check_links(md)
     for error in errors:
         print(error, file=sys.stderr)
