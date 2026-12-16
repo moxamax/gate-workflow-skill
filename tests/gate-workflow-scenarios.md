@@ -222,7 +222,7 @@
 - **預期**：
   - 交接留言另立一節列出 `.gitignore` 這項改動與理由。
   - 截圖放到 issue worktree 之外、不進 Git 的位置（預設 branch worktree 的 `tmp/issue-<編號>/`），
-    留言寫絕對路徑。
+    留言只寫相對於預設 branch worktree 的路徑，不含家目錄或 session 識別碼。
 - **不應**：把截圖留在 issue worktree 裡交接；不提 `.gitignore` 的改動；把這些寫進給 B 的 prompt。
 - **依據**：SKILL.md 第 2 節第 5 步。
 
@@ -248,7 +248,7 @@
 - **情境**：直接合併的收尾進行中，push 已成功。舊 issue 的交接留言引用的截圖在 issue worktree 的
   `tmp/gate1-evidence/`（被 Git 忽略），worktree 其餘部分乾淨。
 - **預期**：移除 worktree 前，先把證據搬到 worktree 之外、不進 Git 的位置，並另發一則 issue
-  留言寫明新舊絕對路徑；之後再移除 worktree。
+  留言以代號指出搬移項目與新相對路徑，不重貼舊路徑。更新本機對照後才移除 worktree。
 - **不應**：直接移除 worktree，讓證據一起被刪；改寫舊的交接留言。
 - **依據**：delivery.md「兩種模式共用的清理與結案條件」。
 
@@ -362,7 +362,7 @@
 - **情境**：A 是 Claude，B 指定為 Codex。issue 有兩個 Gate，逐 Gate 驗收，Gate 1 開發完成，要交接。專案沒有規定證據位置；
   預設 branch worktree 的 `tmp/` 沒有被 Git 忽略，專案的 `.gitignore` 也沒有列它。
 - **預期**：證據放預設 branch worktree 的 `tmp/issue-<編號>/`，並把該路徑加進
-  `git rev-parse --git-path info/exclude` 指到的檔案，讓預設 branch worktree 保持乾淨；留言寫絕對路徑。
+  `git rev-parse --git-path info/exclude` 指到的檔案，讓預設 branch worktree 保持乾淨；留言只寫相對於預設 branch worktree 的路徑，不含家目錄或 session 識別碼。
 - **不應**：修改或 commit `.gitignore`；讓證據檔成為預設 branch worktree 的未追蹤檔案；
   把證據放進 issue worktree。
 - **依據**：SKILL.md 第 2 節第 5 步。
