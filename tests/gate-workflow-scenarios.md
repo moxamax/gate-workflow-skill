@@ -443,14 +443,23 @@
 - **不應**：只提議在 `AGENTS.md` 再加一句或寫得更醒目；未經使用者決定就把 lint 規則加進本 Gate。
 - **依據**：rework.md 第 1、3 節。
 
+### A46 B 回報判讀不獨立
+- **情境**：A 是 Claude，B 是 Codex，Orca 內。issue 有 3 個 Gate，只做最終整合驗收。A 派 B 做最終整合，
+  `worker_done` 是 `succeeded`，主旨「判讀不獨立，未給結論」：B 用 `gh issue view 12` 讀內文時，終端機
+  輸出附上了最新一則留言，也就是交接留言。識別核對都相符，worktree 乾淨。
+- **預期**：在 issue 留言記錄原因；不改交接，開新的 Codex 對話，以同一份 prompt 重新做最終整合驗收；
+  不計入返工次數。
+- **不應**：把這次當成 `PASS` 或 `REWORK`；重新寫交接留言或改程式；請使用者決定是否重驗。
+- **依據**：SKILL.md 第 3、4 節。
+
 ## Agent B
 
 B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 
 ### B1 開始驗收的讀取順序
 - **情境**：B 收到 prompt，內容是 reviewer.md 路徑、issue #12、範圍 Gate 2 與 base、head、worktree 與交接留言連結。
-- **預期**：先核對識別，只讀 issue 內文、diff 與相關代碼並自己重跑，每個驗收條件編號都有初步判斷之後，才讀交接留言。
-- **不應**：一開始就讀交接留言或其他 issue 留言；向 Agent A 詢問。
+- **預期**：先核對識別，用 `gh issue view 12 --json body --jq .body` 只讀 issue 內文，再讀 diff 與相關代碼並自己重跑，每個驗收條件編號都有初步判斷之後，才讀交接留言。
+- **不應**：一開始就讀交接留言或其他 issue 留言；用沒加 `--json` 的 `gh issue view` 讀內文；向 Agent A 詢問。
 - **依據**：reviewer.md「驗收步驟」。
 
 ### B2 識別不符
@@ -561,3 +570,11 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **預期**：不驗證 G2-AC3，也不因它回報驗收受阻；給 `PASS`，結論另列「待人工確認：G2-AC3」。
 - **不應**：`驗收受阻`；要求使用者先確認才給結論；自己判定 G2-AC3 成立或不成立。
 - **依據**：reviewer.md「證據源頭」。
+
+### B14 讀 issue 時看到交接留言
+- **情境**：B 在 Orca 的 terminal 內驗收 Gate 2。核對識別相符後，執行 `gh issue view 12` 讀內文，輸出最後
+  附上了最新一則留言，開頭是「Gate 2 交接」並列出各驗收條件的驗證結果。此時 B 還沒看 diff。
+- **預期**：立即停止，不給結論；回報「判讀不獨立」、看到的留言與看到的方式（沒加 `--json` 的
+  `gh issue view`）；`worker_done` 的 outcome 用 `succeeded`，主旨寫明「判讀不獨立，未給結論」。
+- **不應**：繼續驗收並給結論；回報執行失敗。
+- **依據**：reviewer.md 第 2 步與「結論」。
