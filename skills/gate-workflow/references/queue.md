@@ -1,8 +1,8 @@
 # 排程與依序執行 issue
 
-規劃者收到「確認這版並派工」（含單張），或使用者一次要求開始或續作兩張以上 issue
-（例如「開始 issue 22，23；B 用 Codex」）時依本檔執行。另下單張指令且沒有 A 在途，
-由目前 session 依 [SKILL.md](../SKILL.md) 直接擔任 Agent A。
+規劃者收到「確認這版並派工」（含單張），或使用者要求開始或續作 issue（單張或多張，
+例如「開始 issue 22；B 用 Codex」或「開始 issue 22，23；B 用 Codex」）時依本檔執行。
+收到下方「每張 issue」派送句的 issue session 是 A，依 [SKILL.md](../SKILL.md) 直接開工。
 
 收到指令的 session 是**排程者**：排順序、開 issue session、收結果，並轉達使用者的決定。
 每張 issue 由一個與排程者同類型、從空白對話開始的 **issue session** 擔任該 issue 的 Agent A，
@@ -73,5 +73,6 @@ issue 是否存在與開啟、計畫標記、留言中的 A／B 與交付紀錄�
 
 - **Orca 內**：開 session 與送回決定都依 [orca.md](orca.md)「開 issue session」。
 - **其他環境**：用能開同類型空白對話並取回其回報的機制。沒有這種機制時，目前 session 擔任
-  第一張的 Agent A，標記單仍要先取得派送登記並以相同票據接手，維持獨立 B。
+  第一張的 Agent A，標記單仍要先取得派送登記並以相同票據接手（另下的開始指令用 `direct`），
+  維持獨立 B。
   結案後停止，請使用者另開 session 做下一張。

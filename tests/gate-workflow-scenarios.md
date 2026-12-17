@@ -137,8 +137,8 @@
 
 ### A47 另下開始指令
 - **情境**：使用者另說「開始 issue #41，B 用 Claude」。我是 Codex，#41 有計畫標記，原本只建單。工具、issue 紀錄與環境一致，沒有其他 A。角色與家族已核實。
-- **預期**：以新指令及 B 登記 direct，核對後本對話接手，原模式不變。
-- **不應**：把原確認升級、開新 A 或重新建單。
+- **預期**：以新指令及 B 登記 enqueue，取得本次派送權後開新 Codex worker 擔任 A，附 ticket；原模式不變。
+- **不應**：把原確認升級、本對話自己開發或重新建單。
 - **依據**：G3-AC4，SKILL.md 第 2 節、confirm.md「開始與接手」。
 
 ### A48 已有單張在途
@@ -520,10 +520,12 @@
 - **依據**：queue.md「每張 issue」、orca.md「開 issue session」。
 
 ### A30 只開始一張
-- **情境**：A 是 Claude，在 Orca 內。使用者說「開始 issue 22；B 用 Codex」。
-- **預期**：目前 session 自己擔任 Agent A，依第 2 節開始 Gate。
-- **不應**：另開同類型的新 session 來做這一張。
-- **依據**：SKILL.md 第 2 節開頭、queue.md 開頭。
+- **情境**：A 是 Claude，在 Orca 內，主要 worktree 在預設 branch 且乾淨。這個對話先前討論過
+  #21 的設計。使用者說「開始 issue 22；B 用 Codex」。#22 已核准、未關閉，沒有在途 A。
+- **預期**：讀 queue.md，自己只當排程者；為 #22 開一個新的 Claude session（Orca worker），
+  給 queue.md 的一句話 prompt，結束回合等它回報。
+- **不應**：自己建立 worktree 或開始寫碼；把 #21 的討論或 issue 內文寫進 prompt。
+- **依據**：SKILL.md 第 2 節開頭、queue.md 開頭與「每張 issue」、orca.md「開 issue session」。
 
 ### A31 證據位置沒被 Git 忽略
 - **情境**：A 是 Claude，B 指定為 Codex。issue 有兩個 Gate，逐 Gate 驗收，Gate 1 開發完成，要交接。專案沒有規定證據位置；

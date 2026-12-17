@@ -104,8 +104,8 @@ summary 寫承諾、非目標、案例與測試邊界、人工項目、草審結
 | 動作 | 另給的欄位 | 使用時機 |
 | --- | --- | --- |
 | dispatch | plan、issue | 確認並派工，由規劃者轉排程者後呼叫 |
-| direct | issue、reply、worker | 另下單張開始指令，由當前對話直接接手 |
-| enqueue | issue、reply | 另下多張開始指令，整批檢查後輪到該張時呼叫 |
+| direct | issue、reply、worker | 另下開始指令，但環境開不了新 session，由當前對話直接接手 |
+| enqueue | issue、reply | 另下開始指令（單張或多張），整批檢查後輪到該張時呼叫 |
 | claim | ticket、worker | 新 A 第一次修改或寫留言前呼叫 |
 | resume | ticket，當前對話直接續作時另給 worker | 原工作已證實結束且無法續用時，保留原嘗試，取得續作代號 |
 
