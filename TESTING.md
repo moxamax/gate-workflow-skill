@@ -84,7 +84,8 @@ references、templates。
 為「依據」的情境；新增規則時，一併新增情境。
 
 依[情境測試](skills/gate-workflow/references/scenario-tests.md)固定輸入、保留證據與補跑。
-一般 Claude Code 唯讀題用技能內的 `claude_case.py`。跨單演練 A53、B15
+各類 agent 的一般唯讀題只開必要工具，支援時優先用低推理強度。不同角色或受測 agent
+的結果分開記錄，不能互相抵算。跨單演練 A53、B15
 另開放題內定位的 [模擬來源](tests/gate-handoff/git.md)。不要先讀整個目錄，依角色取回檔案。
 B15 核對工具的實際讀取順序與初判，確認進入第 3 步才讀 comments.md。
 
