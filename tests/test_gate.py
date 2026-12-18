@@ -794,6 +794,228 @@ class GateTest(unittest.TestCase):
         other = self.resource_step(43, "B", "outside", "port")
         self.assertFalse(self.run_gate("acquire", other)["run"])
 
+
+    def topic(self, name, contents):
+        folder = self.base / name
+        self.git("worktree", "add", "-qb", name, str(folder))
+        self.save_files(folder, contents)
+        return folder
+
+    def save_files(self, folder, contents):
+        for name, body in contents.items():
+            (folder/name).write_text(body)
+        self.git("-C", str(folder), "add", "--", *contents)
+        self.git("-C", str(folder), "-c", "user.name=Demo", "-c",
+                 "user.email=demo@users.noreply.github.com", "commit", "-qm", "feature")
+        return self.git("-C", str(folder), "rev-parse", "HEAD")
+
+    def test_candidate_isolated(self):
+        self.start_main()
+        self.save_files(self.root, {"lib.py": "def old(): return 1"})
+        topic = self.topic("rename", {"lib.py": "def new(): return 1"})
+        conflict = self.topic("collision", {"lib.py": "def changed(): return 2"})
+        target = self.save_files(self.root, {"call.py": "import lib; assert lib.old()==1"})
+        (self.base/"tip").write_text(target)
+        def run(folder, program):
+            return subprocess.run([sys.executable, "-B", "-c", program], cwd=folder,
+                                  capture_output=True, text=True)
+        self.assertEqual(run(topic, "import lib; assert lib.new()==1").returncode, 0)
+        self.assertEqual(run(self.root, "import call").returncode, 0)
+        out = self.base/"candidate"
+        result = self.run_gate("candidate", dict(path=str(out)), root=topic)
+        self.assertEqual(result["target"], target)
+        self.assertEqual(result["head"], self.git("-C", str(topic), "rev-parse", "HEAD"))
+        self.assertEqual(result["tree"], self.git("-C", str(out), "write-tree"))
+        self.assertIn("AttributeError", run(out, "import call").stderr)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.git("-C", str(topic), "status", "--porcelain"), "")
+        self.assertEqual(self.git("rev-parse", "HEAD"), target)
+        newer = self.save_files(self.root, {"lib.py": "def other(): return 3"})
+        (self.base/"tip").write_text(newer)
+        self.assertEqual(self.run_gate("candidate", {}, root=conflict,
+                                       ok=False)["stop"], "merge_conflict")
+        self.assertEqual(self.git("rev-parse", "HEAD"), newer)
+
+
+    def landing(self, issue, topic):
+        ticket = self.run_gate("lookup", dict(issue=issue))["ticket"]
+        return dict(ticket=ticket, worker=str(issue), wait="ready"+str(issue),
+                    session="local"+str(issue), source="pass"+str(issue),
+                    review=self.run_gate("candidate", {}, root=topic))
+
+    def test_landing_order(self):
+        self.two_jobs()
+        first = self.topic("first", {"a": "one"})
+        other = self.topic("other", {"b": "two"})
+        a, b = self.landing(41, first), self.landing(43, other)
+        self.run_gate("land", dict(a, worker="wrong"), root=first, ok=False)
+        self.run_gate("land", dict(a, review=dict(a["review"], tree="a"*40)), root=first, ok=False)
+        (self.root/"dirty").touch()
+        self.run_gate("land", a, root=first, ok=False)
+        (self.root/"dirty").unlink()
+        self.assertTrue(self.run_gate("land", a, root=first)["run"])
+        self.assertEqual(self.run_gate("next", dict(plan=self.first["plan"])).get("reason"),
+                         "delivery_in_progress")
+        self.assertFalse(self.run_gate("land", a, root=first)["run"])
+        self.assertEqual(self.run_gate("land", b, root=other)["state"], "waiting")
+        self.git("merge", "--ff-only", "first")
+        self.assertEqual(self.run_gate("reconcile", a, root=first, ok=False)["stop"],
+                         "unconfirmed_delivery")
+        self.assertFalse(self.run_gate("land", b, root=other)["run"])
+        self.assertEqual(self.run_gate("enqueue", dict(issue=42, reply="new", source="env",
+                         targets=self.targets), ok=False)["stop"], "delivery_in_progress")
+        self.assertTrue(self.run_gate("acquire", self.resource_step(43, "A", "parallel",
+                                                                  "database"))["run"])
+
+
+    def test_landing_stale(self):
+        self.two_jobs()
+        folder = self.topic("task", {"a": "one"})
+        old = self.landing(41, folder)
+        new = self.save_files(self.root, {"b": "two"})
+        (self.base/"tip").write_text(new)
+        self.assertEqual(self.run_gate("land", old, root=folder)["state"], "stale")
+        self.assertFalse(self.run_gate("land", old, root=folder)["run"])
+        update = dict(self.landing(41, folder), wait="after")
+        self.run_gate("land", update, root=folder, ok=False)
+        self.assertTrue(self.run_gate("land", dict(update, source="review-2"), root=folder)["run"])
+
+
+    def push_fixture(self):
+        self.start_main()
+        self.git("config", "gateworkflow.incrementalRepo", "example/demo")
+        self.remote.write_text(json.dumps([dict(number=i, title="legacy", body="test", state="open")
+                                           for i in [1, 2, 3]]))
+        draft = self.start_draft()
+        self.request = dict(reply="go", source="test",
+                            targets=dict(roles=draft["roles"], families=draft["families"]))
+        for i in (1, 2):
+            self.run_gate("direct", dict(self.request, issue=i, worker=str(i)))
+        self.gh.write_text(self.gh.read_text().replace(
+            'result = {"default_branch": "main"}',
+            'result = {"default_branch": "main", "full_name": "example/demo"}').replace(
+            'elif "?" in endpoint:', 'elif "secret-scanning" in endpoint: result = []\nelif "?" in endpoint:'))
+        shim = self.base/"git"
+        real = str(shim.resolve())
+        shim.unlink()
+        shim.write_text("#!" + sys.executable + "\n" + """
+import os, sys
+from pathlib import Path
+d = Path(__file__).parent
+if "push" in sys.argv:
+    with (d/"pushes").open("a") as f: print(sys.argv[-1], file=f)
+    if not (d/"fail").exists():
+        (d/"tip").write_text(sys.argv[-1].split(":")[0])
+    sys.exit(1)
+if "ls-remote" in sys.argv:
+    print((d/"tip").read_text()+"\\trefs/heads/main")
+else:
+    os.execv(REAL, ["git", *sys.argv[1:]])
+""".replace("REAL", repr(real)))
+        shim.chmod(0o700)
+        self.one = self.topic("one", {"one": "approved"})
+        self.two = self.topic("two", {"two": "other"})
+        self.a, self.b = self.landing(1, self.one), self.landing(2, self.two)
+        self.interrupted_push(delivery=None)
+        self.assertFalse((self.base/"pushes").exists())
+        self.assertTrue(self.run_gate("land", self.a, root=self.one)["run"])
+        self.assertFalse(self.run_gate("land", self.b, root=self.two)["run"])
+        self.git("merge", "--ff-only", "one")
+
+    def interrupted_push(self, **fields):
+        data = dict(head=self.git("rev-parse", "HEAD"), branch="main", delivery=self.a["wait"])
+        if "delivery" in fields and fields["delivery"] is None:
+            del fields["delivery"], data["delivery"]
+        proc = subprocess.run([sys.executable, "-B", self.cli.with_name("privacy.py"),
+                               "--root", self.root, "push"], cwd=self.base, env=self.env,
+                              input=json.dumps({**data, **fields}), text=True, capture_output=True)
+        self.assertNotEqual(proc.returncode, 0)
+        return json.loads(proc.stdout)
+
+    def test_push_interruption(self):
+        self.push_fixture()
+        self.interrupted_push()
+        self.assertEqual((self.base/"tip").read_text(), self.a["review"]["head"])
+        self.run_gate("enqueue", dict(self.request, issue=3), ok=False)
+        self.update_first(state="closed")
+        report = dict(ticket=self.a["ticket"], worker="1", result="closed", source="done",
+                      head=self.a["review"]["head"], merge=self.a["review"]["head"])
+        self.run_gate("deliver", report, ok=False)
+        watcher = dict(wait="dispatch-pause", session="scheduler")
+        self.assertEqual(self.run_gate("watch_main", watcher)["state"], "waiting")
+        self.interrupted_push()
+        result = self.run_gate("reconcile", self.a, root=self.one)
+        self.assertEqual(result["state"], "synced")
+        self.assertEqual(result["notify"], [dict(wait=self.b["wait"], session=self.b["session"]), watcher])
+        self.assertEqual(self.run_gate("watch_main", watcher)["state"], "ready")
+        self.assertEqual(self.run_gate("deliver", report)["state"], "delivered")
+        self.assertEqual(self.run_gate("land", self.b, root=self.two)["state"], "stale")
+        self.assertTrue(self.run_gate("enqueue", dict(self.request, issue=3))["send"])
+        self.assertEqual(len((self.base/"pushes").read_text().splitlines()), 1)
+
+
+    def test_push_failure(self):
+        self.push_fixture()
+        (self.base/"fail").touch()
+        self.interrupted_push(delivery="other")
+        self.assertFalse((self.base/"pushes").exists())
+        self.interrupted_push()
+        self.assertEqual((self.base/"tip").read_text(), self.base_sha)
+        self.run_gate("reconcile", self.a, root=self.one, ok=False)
+        self.assertEqual(self.run_gate("land", self.b, root=self.two)["state"], "waiting")
+        self.assertEqual(self.run_gate("direct", dict(self.request, issue=3, worker="3"),
+                                       ok=False)["stop"], "delivery_in_progress")
+        self.interrupted_push()
+        self.assertEqual(len((self.base/"pushes").read_text().splitlines()), 1)
+
+    def test_bad_tree_not_pushed(self):
+        self.push_fixture()
+        self.save_files(self.root, {"one": "changed after review"})
+        self.interrupted_push()
+        self.assertFalse((self.base/"pushes").exists())
+
+
+    def test_landing_pr(self):
+        self.start_main()
+        info = self.prepared()
+        ticket = self.run_gate("dispatch", info)["ticket"]
+        worker = dict(ticket=ticket, worker="41", source="ready")
+        self.run_gate("claim", dict(worker, targets=self.targets))
+        folder = self.topic("pr-task", {"pr": "reviewed"})
+        data = self.landing(41, folder)
+        head = data["review"]["head"]
+        pr = dict(number=9, state="open", head=dict(sha=head), merged_at=None,
+                  base=dict(ref="main", repo=dict(full_name="example/demo")))
+        (self.base/"pr").write_text(json.dumps(pr))
+        self.run_gate("deliver", dict(worker, head=head, result="waiting_pr", pr=9))
+        update = dict(data, pr=9, merge=head)
+        self.run_gate("land", update, root=folder, ok=False)
+        pr.update(state="closed", merged_at="now", merge_commit_sha=head)
+        (self.base/"pr").write_text(json.dumps(pr))
+        (self.base/"tip").write_text(head)
+        self.assertEqual(self.run_gate("land", update, root=folder)["state"], "updating")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base_sha)
+        self.git("merge", "--ff-only", head)
+        self.assertEqual(self.run_gate("reconcile", update, root=folder)["state"], "synced")
+        self.update_first(state="closed")
+        self.assertEqual(self.run_gate("deliver", dict(worker, head=head, merge=head, pr=9,
+                                                       result="closed"))["state"], "delivered")
+
+
+    def test_landing_remote_advance(self):
+        self.two_jobs()
+        folder = self.topic("task", {"a": "one"})
+        old = self.landing(41, folder)
+        external = self.topic("remote-change", {"b": "two"})
+        new = self.git("-C", str(external), "rev-parse", "HEAD")
+        (self.base/"tip").write_text(new)
+        self.assertEqual(self.run_gate("land", old, root=folder)["state"], "stale")
+        ready = dict(self.landing(41, folder), wait="new", source="new-review")
+        result = self.run_gate("land", ready, root=folder)
+        self.assertTrue(result["run"])
+        self.assertEqual(result["align"], new)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base_sha)
+
     def test_layout(self):
         plan = self.run_gate("show", self.batch())
         self.assertIn("2. 交付 2", plan["summary"])

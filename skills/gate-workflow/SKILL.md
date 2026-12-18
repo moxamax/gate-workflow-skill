@@ -143,7 +143,8 @@ Agent A 的對話／terminal 可以留在原 worktree；實作、驗證、stage 
 4. 每個 Gate 交接前，同步該 Gate 真正影響的必要文件並完成適用驗證；沒有影響就不製造文件變更。
    只 stage 本 Gate 的明確路徑並 commit。Gate 可以有多個 commits；交接前 worktree 必須乾淨。
    專案要求同步最新目標分支時，在交接前完成同步與受影響的驗證。
-5. 要派 B 的 Gate（逐 Gate 驗收時是每個 Gate，只做最終整合驗收時是最後 Gate）建立驗收交接；
+5. 交接含最終整合時，先依 [交付與結案](references/delivery.md)「隔離試合併」產生候選並驗證。
+   要派 B 的 Gate（逐 Gate 驗收時是每個 Gate，只做最終整合驗收時是最後 Gate）建立驗收交接；
    其餘 Gate 依第 3 節末段自驗後開始下一個 Gate。交接分成兩處，讓 B 先獨立判讀再對照說法：
    - **issue 交接留言**：開頭註明 issue／Gate 與 base／head 完整 SHA；內容為改動檔案、
      依驗收條件編號列出的驗證（執行方式、結果與源頭位置）、`REWORK` 的原因判定與其他開發者
@@ -158,7 +159,7 @@ Agent A 的對話／terminal 可以留在原 worktree；實作、驗證、stage 
      head 完整 SHA、worktree id／絕對路徑，以及交接留言連結（註明「第 3 步才讀」）；補驗另附
      前次結論留言連結。有直接前置時只增列各前置的固定序號、同 repo 實際單號及
      合併結果完整 SHA。用接手時核對過的 ticket.requires，不傳受驗 head 代替合併版本，
-     不附前置結論。缺少或無法核對時先依 confirm.md 恢復映射，停止派送，不猜號碼。
+     不附前置結論。最終整合另附目標分支、目標 commit 與候選 tree 完整 SHA。缺少或無法核對時先依 confirm.md 恢復映射，停止派送，不猜號碼。
 
    派送時記下 B 的 agent 類型與 session／terminal，供第 4 節與 B 結論所附識別核對。驗收
    方法由 B 依 `references/reviewer.md` 決定，交接只提供證據線索。
@@ -228,7 +229,7 @@ B 回報判讀不獨立，或結論缺少第 2 步未看過留言的聲明時，
 最後 Gate 與最終整合合派一次 B。交接和 prompt 分列兩個範圍及各自的 base，共用同一個 head。
 B 依 `references/reviewer.md` 分別判定，兩者都 PASS 才收尾。只做最終整合時沿用第 3 節。
 必要文件及相關 commits 都須先完成。另記錄預計合併的預設 branch 與當時 SHA，供結案時核對
-目標變動。
+目標變動。最終整合的交接、B 結論及 PASS 紀錄都要綁定受驗 head、目標 commit 和候選 tree 三個完整 SHA。目標變動時原組合失效，讓出名額、重新試合併並交 B 重驗新組合。
 
 整合驗收與後續補驗歸最後 Gate 管理，範圍是整張 issue；跨 Gate 回歸屬此次返工範圍，不能
 因較早 Gate 曾 PASS 而排除。版本核對、證據紀錄、受阻與退件都沿用本節流程，返工計數接續

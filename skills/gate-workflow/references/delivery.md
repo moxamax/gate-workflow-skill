@@ -19,9 +19,46 @@ branch 之前）停止，一次列明具體動作及已知 CI／部署效果請�
 直接合併時用合併結果，PR 模式用受驗 head。
 PR、結案與留言同樣核對實際送出的內容。遇到攔阻先保留 issue、branch 和 worktree。
 
+## 隔離試合併
+
+在最終整合交接前執行，不動主分支或原 issue 工作區。交付仍須先取得最終 PASS。
+用安裝目錄的 `python3 -B "$skill/scripts/gate.py" --root "$root" "$action"`，
+root 為 issue worktree，標準輸入傳 JSON。兩種交付都適用。
+
+1. fetch 最新預設 branch，從乾淨的受驗 head 執行 candidate。傳空物件只算版本。
+   帶 path 時填工作區外尚不存在的絕對路徑，會在那裡建立獨立的 detached worktree。
+   需要支援 `git merge-tree --write-tree` 的 Git。結果含 branch、head、target、tree。
+   target 是遠端目標 commit，tree 是合併後檔案樹。隔離目錄的 HEAD 是 target，
+   合併後內容在索引與工作目錄，用 git write-tree、git diff --cached 及實際檔案核對。
+2. 在候選目錄依原需求驗證跨改動互動。例如函式改名與另一單新增舊呼叫，兩邊各自可過，
+   整合測試仍要能攔下不相容。沿用資源與證據隔離。文字衝突或測試不相容先保存版本、
+   差異與失敗證據，停該單，主要工作區不動。修正仍要由 B 驗。
+3. 交接與結論記錄三個完整 SHA 和目標分支。B 獨立重建並測試候選。缺證據不得交付。
+   收妥證據後，僅在自己的候選目錄確認索引仍等於 tree、沒有未暫存或來源不明變更且程序已結束，
+   才把本次生成的暫存內容還原至 target 並移除該臨時 worktree。原 issue 工作區保留到收尾。
+
+## 共用主分支名額
+
+依序、平行及無標記舊單都要排隊。最終 PASS 記錄完成且符合收尾授權後才呼叫 land。
+以原工作者身分送 ticket、worker、session、唯一 wait、source（這次 B 結論的定位）、
+review（candidate 回傳且 B 通過的完整物件）。PR 只在指定者合併後排本機更新，
+另加 pr 整數單號和 merge 合併結果完整 SHA。重查與 reconcile 都送同一份原請求。
+
+- 工具按就緒登記順序授予一個名額。waiting 時已登記，立即重查，仍等待就結束回合。
+  收到通知核對授權、票據和原請求再查。只有這次 run 為 true 才可執行一次。
+  所有 notify 依[共用測試資源](resources.md)喚醒，通知失敗保留待辦。
+- stale 表示已讓位。目標變動時原組合失效，先記錄失效，重新試合併，由獨立 B 重驗後，
+  用新的結論定位和等待代號重新排隊。不論是否需要修改 issue head 都要重新驗證。
+- 從取得名額到 reconcile 成功，新派送與其他主分支更新都要等。合併失敗、推送失敗、
+  結果不明或兩端不一致，保留原工作、證據、名額及分支，停止並回報。不得強推、
+  不得把未推送成果帶到別單。查明原操作、確認子程序退出後才可處理。
+  若推送已成功但未登記，用原請求 reconcile 核對記錄的送出版本、遠端與乾淨主分支。
+  synced 才能通知、清理，不能重推。仍不一致時不讓位、不猜結果。
+  reconcile 只核對共用分支，排程者仍需依回報執行 deliver。
+
 兩種模式都先核對受驗 worktree 乾淨、head 等於最終受驗 SHA，並取得目標分支最新遠端狀態
 （例如 fetch 後核對 SHA），不能只憑舊的 remote-tracking ref。將最新目標與最終驗收記錄
-比對；若已變動，先完成影響檢查與適用驗證並保存證據。若需依專案規則同步目標分支、補文件
+比對。若已變動，依上節重新試合併和驗收。若需依專案規則同步目標分支、補文件
 或修改 issue branch，依 SKILL.md 第 4 節使最終 PASS 失效並交由 B 補驗新 head，再更新紀錄。
 版本無法確認、驗證受阻或失敗、有衝突時，保留現況並停止交付。
 
@@ -48,12 +85,15 @@ PR、結案與留言同樣核對實際送出的內容。遇到攔阻先保留 is
 
 收尾步驟如下，依序執行；超出已核准需求的工作仍先交由使用者決定。
 
-1. 核對預設 branch worktree 乾淨，合併目標確為預設 branch，且包含前述最新遠端內容。
+1. land 取得 merging 且 run 為 true，重核乾淨主工作區、受驗工作區與最新遠端。
+   本機落後時先以 fast-forward 對齊 align，確認目標版本完全相同才可合併。
 2. 將已驗收的 issue branch 合併回已核對的預設 branch；合併衝突就停止並回報。以父提交／
    ancestry 與內容差異確認合併結果確實包含已驗收成果，並記錄 issue head 與合併結果 SHA。
    正常 merge commit 可有不同 SHA，不因此當作未驗收的開發 commit；除已核對的目標與
    受驗 issue 內容外，若另有修改，依 SKILL.md 第 4 節補驗，不得用合併掩蓋未驗收內容。
-3. 依上述「合併後驗證」驗證，將結果記入 issue；成功後才 push 預設 branch。
+3. 核對實際合併的 tree 等於受驗 tree。依上述「合併後驗證」驗證，將結果記入 issue。
+   成功後才用 privacy.py push 推送，除 branch、head（合併結果）外，另帶 delivery 為 land 的 wait。
+   工具送出前再核對名額、受驗工作區、遠端、父提交與內容。推送後必須 reconcile。
    合併後驗證或 push 失敗時，保留 issue 開啟及 issue worktree／branch，停止並回報。
 4. 確認 push 成功後，依上述「移除 worktree」移除 issue worktree，再以 `git branch -d` 安全
    刪除已合併的本機 issue branch。清理未完整成功時保留 GitHub issue 開啟並回報實際狀態。
@@ -80,7 +120,8 @@ PR、結案與留言同樣核對實際送出的內容。遇到攔阻先保留 is
    結果 SHA 與驗證結果記入 issue；受驗內容有變更時，依 SKILL.md 第 4 節補驗後才清理。
 4. PR 已合併並完成第 3 步的驗證後，依序清理；清理未完整成功時保留 GitHub issue 開啟並
    回報實際狀態。
-   1. 本機預設 branch 乾淨時，以 fast-forward 更新到合併結果。
+   1. 執行 land 取得 updating 且 run 為 true，才在乾淨的本機預設 branch 以 fast-forward 更新到
+      已含合併結果的 tip。核對 PR 實際內容與受驗 tree，執行 reconcile，synced 才繼續。
    2. 依上述「移除 worktree」移除 issue worktree。
    3. 安全刪除本機 issue branch；squash／rebase 合併使安全刪除被拒時，保留 branch 並請
       使用者決定。

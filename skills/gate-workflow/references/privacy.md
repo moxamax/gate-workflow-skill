@@ -33,7 +33,7 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
 | 探索後建單或補建 | 只用 [gate.py](confirm.md) 原流程。每次 POST 前自動掃整批，含第 2 張以後。需要改稿時重新展示確認。 |
 | 其他 GitHub 寫入 | `github` 傳下表的物件，程式核對後直接送出同一份資料。每次只送一次。 |
 | 只查 Git 歷史或查完整交付範圍 | `history` 或 `audit` 傳完整 SHA 的 JSON 字串。前者只讀本機，後者另查遠端。 |
-| 已獲授權推送 | `push` 傳 `{"branch":"main","head":"<本次要推送的完整 SHA>"}`，branch 換成實際分支。完成下列檢查後重新核對目標、目前分支、HEAD 與乾淨狀態，僅推送該 SHA 到 origin 的同名分支。 |
+| 已獲授權推送 | `push` 傳 `{"branch":"main","head":"<本次要推送的完整 SHA>"}`，branch 換成實際分支。直接交付另帶 delivery，值為 land 的 wait。完成下列檢查後重新核對目標、目前分支、HEAD 與乾淨狀態，僅推送該 SHA 到 origin 的同名分支。 |
 
 `github` 物件使用以下欄位。送出前先核對 origin、目標和權限。工具不可用時停止，不改走直接寫入。
 所有留言與判定都要遵守主檔的隱私規則，包含第一次交接、補驗、退件、停止及結案。

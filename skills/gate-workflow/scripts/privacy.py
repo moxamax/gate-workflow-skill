@@ -327,6 +327,8 @@ def push(root, repo, data, private):
         if remote_base(root, repo, target) != base:
             raise Blocked("target_changed")
     verify()
+    from gate import guard_push
+    guard_push(root, repo, data)
     git(root, "push", "--no-follow-tags", "--recurse-submodules=no", "origin", head+":"+target)
     return counts
 

@@ -177,6 +177,10 @@ def ledger(root, wait):
             db.execute("""CREATE TABLE IF NOT EXISTS resources (
                 seq INTEGER PRIMARY KEY, wait TEXT UNIQUE, token TEXT, session TEXT,
                 request TEXT, keys TEXT, state TEXT)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS landings (
+                seq INTEGER PRIMARY KEY, wait TEXT UNIQUE, token TEXT, request TEXT,
+                session TEXT, source TEXT, checkout TEXT, branch TEXT, target TEXT, head TEXT, tree TEXT,
+                state TEXT, result TEXT)""")
             yield db, lock
 
 
@@ -344,6 +348,37 @@ def dependencies(db, link):
     return result
 
 
+def primary(root, repo):
+    first = git(root, "worktree", "list", "--porcelain", "-z").split("\0", 1)[0]
+    main = Path(first.removeprefix("worktree "))
+    require(repository(main) == repo, "wrong_repository")
+    return main
+
+
+def candidate(root, repo, data):
+    require(set(data) <= {"path"} and not git(root, "status", "--porcelain"), "check_issue_tree")
+    head = git(root, "rev-parse", "HEAD")
+    branch = read(repo, "")["default_branch"]
+    target = read(repo, "commits/" + branch)["sha"]
+    require(re.fullmatch(r"[0-9a-f]{40}", target), "full_sha_required")
+    result = dict(branch=branch, target=target, head=head)
+    try:
+        tree = git(root, "merge-tree", "--write-tree", target, head)
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        raise Stop(dict(result, stop="merge_conflict", tree=error.output.splitlines()[0]))
+    require(re.fullmatch(r"[0-9a-f]{40}", tree), "invalid_tree")
+    if "path" in data:
+        path = Path(text(data["path"]))
+        require(path.is_absolute(), "absolute_path_required")
+        path.mkdir(mode=0o700)
+        git(root, "worktree", "add", "--detach", "--no-checkout", str(path), target)
+        git(path, "read-tree", "-m", "-u", tree)
+        require(git(path, "write-tree") == tree, "candidate_mismatch")
+    return dict(result, tree=tree)
+
+
 def main_version(root, repo):
     branch = read(repo, "")["default_branch"]
     require(git(root, "symbolic-ref", "--short", "HEAD") == branch
@@ -436,6 +471,11 @@ def deliver(db, root, repo, data):
     source = digest(text(data["source"]))
     pr = data.get("pr")
     require(method in ("single", "pr" if pr is not None else "merge"), "wrong_method")
+    landing_row = db.execute("SELECT * FROM landings WHERE token=? ORDER BY seq DESC LIMIT 1",
+                             (row["token"],)).fetchone()
+    if landing_row:
+        require(landing_row["state"] == "synced" and head == landing_row["head"]
+                and (pr or data.get("merge") == landing_row["result"]), "unconfirmed_delivery")
     main = batch_gate(db, root, link, delivery=True)
     if row["state"] == "waiting_pr":
         earlier = db.execute("SELECT * FROM deliveries WHERE token=?", (row["token"],)).fetchone()
@@ -522,6 +562,10 @@ def preflight(db, repo, numbers):
     return dict(checked=numbers)
 
 
+def delivery_owner(db):
+    return db.execute("SELECT * FROM landings WHERE state IN ('merging','pushing','updating')").fetchone()
+
+
 def dispatch(db, root, repo, action, data):
     fields = {"dispatch": {"issue", "plan"}, "direct": {"issue", "reply", "worker"},
               "enqueue": {"issue", "reply"}, "resume": {"ticket"}}
@@ -561,6 +605,7 @@ def dispatch(db, root, repo, action, data):
                     "separate_start_required")
     if prior and not resume:
         return progress(db, link, prior)
+    require(not delivery_owner(db), "delivery_in_progress")
     if link["plan"]:
         selected = sequence(db, repo, link["plan"], None if action == "dispatch" else number)
         require(selected.get("issue") == number and
@@ -607,6 +652,7 @@ def receive(db, root, repo, action, data):
     require(row["targets"] == digest(target_types(data)), "wrong_agents")
     if row["state"] in ("claimed", "waiting_pr"):
         return progress(db, link, row)
+    require(not delivery_owner(db), "delivery_in_progress")
     batch_gate(db, root, link)
     check_issue(repo, link["issue"], link["content"], link if row["claimed"] else None,
                 legacy=not link["plan"])
@@ -807,6 +853,132 @@ def pending_item(db, plan):
     return None
 
 
+def guard_push(root, repo, data):
+    # Called after privacy checks. Persist uncertainty before Git can send anything.
+    common = root / git(root, "rev-parse", "--git-common-dir")
+    if not (common / "gate-workflow/operations.sqlite3").exists():
+        require("delivery" not in data, "missing_delivery")
+        return
+    with ledger(root, 0) as (db, lock):
+        owner = delivery_owner(db)
+        if not owner or owner["branch"] != data["branch"]:
+            require("delivery" not in data, "wrong_delivery")
+            if db.execute("SELECT 1 FROM jobs WHERE repo=? AND state!='delivered'", (repo,)).fetchone():
+                require(data["branch"] != read(repo, "")["default_branch"], "missing_delivery")
+            return
+        require(owner["state"] == "merging" and owner["wait"] == data.get("delivery")
+                and root.resolve() == primary(root, repo).resolve(), "wrong_delivery")
+        checkout = Path(owner["checkout"])
+        require(git(checkout, "rev-parse", "HEAD") == owner["head"]
+                and not git(checkout, "status", "--porcelain"), "check_issue_tree")
+        head, target = data["head"], owner["target"]
+        require(git(root, "rev-parse", "HEAD^{tree}") == owner["tree"], "wrong_tree")
+        if head == owner["head"]:
+            git(root, "merge-base", "--is-ancestor", target, head)
+        else:
+            require(git(root, "show", "-s", "--format=%P", head).split() ==
+                    [target, owner["head"]], "wrong_parents")
+        require(read(repo, "")["default_branch"] == owner["branch"]
+                and read(repo, "commits/" + owner["branch"])["sha"] == target, "target_changed")
+        require(git(root, "rev-parse", "HEAD") == head and not git(root, "status", "--porcelain"),
+                "main_not_ready")
+        with db:
+            db.execute("UPDATE landings SET state='pushing',result=? WHERE wait=?",
+                       (head, owner["wait"]))
+
+
+def leave_line(db, wait, state):
+    with db:
+        db.execute("UPDATE landings SET state=? WHERE wait=?", (state, wait))
+        front = db.execute("""SELECT session,wait FROM landings
+                            WHERE state='waiting' ORDER BY seq LIMIT 1""").fetchone()
+        notify = [dict(front)] if front else []
+        if state == "synced":
+            notify.extend(dict(r) for r in db.execute(
+                "SELECT session,wait FROM resources WHERE state='paused' ORDER BY seq"))
+            db.execute("UPDATE resources SET state='released' WHERE state='paused'")
+    return dict(state=state, run=False, notify=notify)
+
+
+def landing(db, root, repo, action, data):
+    ticket, review = data["ticket"], data["review"]
+    link = binding(db, repo, ticket["issue"])
+    row = job(db, repo, link["issue"])
+    pr = data.get("pr")
+    require(row and row["state"] in (("claimed", "waiting_pr") if pr else ("claimed",))
+            and ticket == progress(db, link, row)["ticket"]
+            and digest(text(data["worker"])) == row["worker"], "wrong_attempt")
+    method = slot(db, link)["method"] if link["plan"] else "single"
+    require(method in ("single", "pr" if pr else "merge"), "wrong_method")
+    if row["state"] == "waiting_pr":
+        pending = db.execute("SELECT * FROM deliveries WHERE token=?", (row["token"],)).fetchone()
+        require(pending and pending["pr"] == pr and pending["head"] == review["head"],
+                "changed_handoff")
+    wait, session = text(data["wait"]), text(data["session"])
+    require(re.fullmatch("[a-zA-Z0-9_-]{1,80}", wait), "invalid_wait")
+    source = digest(text(data["source"]))
+    key = digest([data, str(root.resolve())])
+    step = db.execute("SELECT * FROM landings WHERE wait=?", (wait,)).fetchone()
+    require(not step or step["request"] == key, "wrong_step")
+    if action == "reconcile":
+        require(step and step["state"] in ("pushing", "updating"), "unconfirmed_delivery")
+        require(main_version(primary(root, repo), repo) == (step["branch"], step["result"]),
+                "unconfirmed_delivery")
+        return leave_line(db, wait, "synced")
+    if step and step["state"] != "waiting":
+        return dict(state=step["state"], run=False)
+    if not step:
+        require(not db.execute("""SELECT 1 FROM landings WHERE token=? AND
+                (source=? OR state!='stale')""", (row["token"], source)).fetchone(), "check_original")
+        require(set(review) == {"head", "tree", "target", "branch"}, "review_fields")
+        require(all(re.fullmatch("[0-9a-f]{40}", review[k]) for k in ("target", "head", "tree")),
+                "full_sha_required")
+        require(git(root, "rev-parse", "HEAD") == review["head"]
+                and not git(root, "status", "--porcelain"), "check_issue_tree")
+        with db:
+            db.execute("""INSERT INTO landings(wait,token,request,session,source,checkout,branch,target,head,tree,state)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,'waiting')""", (wait, row["token"], key, session,
+                       source, str(root.resolve()), review["branch"], review["target"], review["head"], review["tree"]))
+    front = db.execute("SELECT wait FROM landings WHERE state='waiting' ORDER BY seq LIMIT 1").fetchone()
+    if delivery_owner(db) or front["wait"] != wait:
+        return dict(state="waiting", run=False)
+    main = primary(root, repo)
+    try:
+        branch = read(repo, "")["default_branch"]
+        if pr:
+            merged = data["merge"]
+            require(re.fullmatch("[0-9a-f]{40}", merged), "full_sha_required")
+            check_pr(repo, branch, pr, review["head"], merged)
+            tip = read(repo, "commits/" + branch)["sha"]
+            require(branch == review["branch"] and git(main, "symbolic-ref", "--short", "HEAD") == branch
+                    and not git(main, "status", "--porcelain"), "main_not_ready")
+            require(git(root, "rev-parse", "HEAD") == review["head"]
+                    and not git(root, "status", "--porcelain"), "check_issue_tree")
+            git(main, "merge-base", "--is-ancestor", "HEAD", tip)
+            git(main, "merge-base", "--is-ancestor", merged, tip)
+            git(main, "merge-base", "--is-ancestor", review["target"], merged)
+            require(git(main, "rev-parse", merged+"^{tree}") == review["tree"]
+                    == git(main, "merge-tree", "--write-tree", review["target"], review["head"]),
+                    "candidate_mismatch")
+            with db:
+                db.execute("UPDATE landings SET state='updating',result=? WHERE wait=?", (tip, wait))
+            return dict(state="updating", run=True, tip=tip)
+        if branch != review["branch"] or read(repo, "commits/" + branch)["sha"] != review["target"]:
+            return leave_line(db, wait, "stale")
+        require(candidate(root, repo, {}) == review, "candidate_mismatch")
+        require(git(main, "symbolic-ref", "--short", "HEAD") == branch
+                and not git(main, "status", "--porcelain"), "main_not_ready")
+        git(main, "merge-base", "--is-ancestor", "HEAD", review["target"])
+    except Exception:
+        if not step:
+            with db:
+                db.execute("DELETE FROM landings WHERE wait=?", (wait,))
+        raise
+    with db:
+        db.execute("UPDATE landings SET state='merging' WHERE wait=?", (wait,))
+    return dict(state="merging", run=True, align=review["target"])
+
+
 CATEGORIES = {"port", "database", "browser", "simulator", "reviewer"}
 
 
@@ -847,15 +1019,23 @@ def eligible(db):
 
 
 def resource(db, root, repo, action, data):
-    ticket = data["ticket"]
-    link = binding(db, repo, ticket["issue"])
-    row = job(db, repo, link["issue"])
-    require(row and ticket == progress(db, link, row)["ticket"], "wrong_attempt")
     session, wait = text(data["session"]), text(data["wait"])
     require(re.fullmatch("[a-zA-Z0-9_-]{1,80}", wait), "invalid_wait")
     request = digest(data)
     step = db.execute("SELECT * FROM resources WHERE wait=?", (wait,)).fetchone()
     require(not step or step["request"] == request, "wrong_step")
+    if action == "watch_main":
+        require(set(data) == {"session", "wait"}, "watch_fields")
+        if not delivery_owner(db):
+            return dict(state="ready")
+        with db:
+            db.execute("""INSERT INTO resources(wait,session,request,state) VALUES (?,?,?,'paused')
+                       ON CONFLICT(wait) DO UPDATE SET state='paused'""", (wait, session, request))
+        return dict(state="waiting")
+    ticket = data["ticket"]
+    link = binding(db, repo, ticket["issue"])
+    row = job(db, repo, link["issue"])
+    require(row and ticket == progress(db, link, row)["ticket"], "wrong_attempt")
     if action == "watch":
         require(set(data) == {"ticket", "session", "wait"}, "watch_fields")
         if row["state"] == "delivered":
@@ -898,7 +1078,12 @@ def resource(db, root, repo, action, data):
 
 def run(root, action, data, timeout):
     repo = repository(root)
-    if action in ("acquire", "release", "watch"):
+    if action == "candidate":
+        return candidate(root, repo, data)
+    if action in ("land", "reconcile"):
+        with ledger(root, timeout) as (db, lock):
+            return landing(db, root, repo, action, data)
+    if action in ("acquire", "release", "watch", "watch_main"):
         for delay in (1, 2, 4, None):
             try:
                 with ledger(root, 0) as (db, lock):
@@ -916,9 +1101,7 @@ def run(root, action, data, timeout):
     with ledger(root, timeout if scheduling else 0) as (db, lock):
         if scheduling and action != "deliver":
             # A scheduler in a linked checkout must still verify the shared main checkout.
-            first = git(root, "worktree", "list", "--porcelain", "-z").split("\0", 1)[0]
-            root = Path(first.removeprefix("worktree "))
-            require(repository(root) == repo, "wrong_repository")
+            root = primary(root, repo)
         if action == "show":
             return save(db, present(repo, data, str(uuid.uuid4()), 1))
         if action == "deliver":
@@ -967,6 +1150,8 @@ def run(root, action, data, timeout):
             selected = sequence(db, repo, plan["id"])
             if record["mode"] == "create" and selected["action"] != "check_or_create":
                 return dict(action="stop")
+            if selected["action"] in ("dispatch", "resume", "wait") and delivery_owner(db):
+                return dict(selected, action="wait", reason="delivery_in_progress")
             if selected["action"] in ("dispatch", "resume"):
                 batch_gate(db, root, binding(db, repo, selected["issue"]))
             return selected
