@@ -180,7 +180,7 @@ def ledger(root, wait):
             db.execute("""CREATE TABLE IF NOT EXISTS landings (
                 seq INTEGER PRIMARY KEY, wait TEXT UNIQUE, token TEXT, request TEXT,
                 session TEXT, source TEXT, checkout TEXT, branch TEXT, target TEXT, head TEXT, tree TEXT,
-                state TEXT, result TEXT)""")
+                state TEXT, result TEXT, attempt TEXT)""")
             yield db, lock
 
 
@@ -873,6 +873,7 @@ def guard_push(root, repo, data):
                 and not git(checkout, "status", "--porcelain"), "check_issue_tree")
         head, target = data["head"], owner["target"]
         require(git(root, "rev-parse", "HEAD^{tree}") == owner["tree"], "wrong_tree")
+        require(not owner["result"] or head == owner["result"], "changed_result")
         if head == owner["head"]:
             git(root, "merge-base", "--is-ancestor", target, head)
         else:
@@ -883,17 +884,17 @@ def guard_push(root, repo, data):
         require(git(root, "rev-parse", "HEAD") == head and not git(root, "status", "--porcelain"),
                 "main_not_ready")
         with db:
-            db.execute("UPDATE landings SET state='pushing',result=? WHERE wait=?",
-                       (head, owner["wait"]))
+            db.execute("UPDATE landings SET state='pushing',result=?,attempt=? WHERE wait=?",
+                       (head, uuid.uuid4().hex, owner["wait"]))
 
 
-def leave_line(db, wait, state):
+def leave_line(db, wait, state, *, restored=False):
     with db:
         db.execute("UPDATE landings SET state=? WHERE wait=?", (state, wait))
         front = db.execute("""SELECT session,wait FROM landings
                             WHERE state='waiting' ORDER BY seq LIMIT 1""").fetchone()
         notify = [dict(front)] if front else []
-        if state == "synced":
+        if state == "synced" or restored:
             notify.extend(dict(r) for r in db.execute(
                 "SELECT session,wait FROM resources WHERE state='paused' ORDER BY seq"))
             db.execute("UPDATE resources SET state='released' WHERE state='paused'")
@@ -901,6 +902,9 @@ def leave_line(db, wait, state):
 
 
 def landing(db, root, repo, action, data):
+    recovering = action in ("retry_push", "withdraw_land")
+    if recovering:
+        data, proof = data["request"], data["proof"]
     ticket, review = data["ticket"], data["review"]
     link = binding(db, repo, ticket["issue"])
     row = job(db, repo, link["issue"])
@@ -920,13 +924,30 @@ def landing(db, root, repo, action, data):
     key = digest([data, str(root.resolve())])
     step = db.execute("SELECT * FROM landings WHERE wait=?", (wait,)).fetchone()
     require(not step or step["request"] == key, "wrong_step")
+    if recovering:
+        require(step and step["state"] in ("merging", "pushing") and proof["exited"] is True
+                and text(proof["failed"]) and proof["attempt"] == step["attempt"], "check_original")
+        main = primary(root, repo)
+        branch = step["branch"]
+        if action == "withdraw_land":
+            require(main_version(main, repo) == (branch, step["target"]), "check_original")
+            return leave_line(db, wait, "stale", restored=True)
+        require(step["state"] == "pushing", "check_original")
+        require(read(repo, "")["default_branch"] == branch
+                and read(repo, "commits/" + branch)["sha"] == step["target"]
+                and git(main, "symbolic-ref", "--short", "HEAD") == branch
+                and git(main, "rev-parse", "HEAD") == step["result"]
+                and not git(main, "status", "--porcelain"), "check_original")
+        with db:
+            db.execute("UPDATE landings SET state='merging' WHERE wait=?", (wait,))
+        return dict(state="merging", run=True, head=step["result"])
     if action == "reconcile":
         require(step and step["state"] in ("pushing", "updating"), "unconfirmed_delivery")
         require(main_version(primary(root, repo), repo) == (step["branch"], step["result"]),
                 "unconfirmed_delivery")
         return leave_line(db, wait, "synced")
     if step and step["state"] != "waiting":
-        return dict(state=step["state"], run=False)
+        return dict(state=step["state"], run=False, attempt=step["attempt"])
     if not step:
         require(not db.execute("""SELECT 1 FROM landings WHERE token=? AND
                 (source=? OR state!='stale')""", (row["token"], source)).fetchone(), "check_original")
@@ -1080,7 +1101,7 @@ def run(root, action, data, timeout):
     repo = repository(root)
     if action == "candidate":
         return candidate(root, repo, data)
-    if action in ("land", "reconcile"):
+    if action in ("land", "reconcile", "retry_push", "withdraw_land"):
         with ledger(root, timeout) as (db, lock):
             return landing(db, root, repo, action, data)
     if action in ("acquire", "release", "watch", "watch_main"):

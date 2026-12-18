@@ -944,6 +944,9 @@ else:
         watcher = dict(wait="dispatch-pause", session="scheduler")
         self.assertEqual(self.run_gate("watch_main", watcher)["state"], "waiting")
         self.interrupted_push()
+        attempt = self.run_gate("land", self.a, root=self.one)["attempt"]
+        recovery = dict(request=self.a, proof=dict(attempt=attempt, exited=True, failed="timeout"))
+        self.run_gate("retry_push", recovery, root=self.one, ok=False)
         result = self.run_gate("reconcile", self.a, root=self.one)
         self.assertEqual(result["state"], "synced")
         self.assertEqual(result["notify"], [dict(wait=self.b["wait"], session=self.b["session"]), watcher])
@@ -968,9 +971,44 @@ else:
         self.interrupted_push()
         self.assertEqual(len((self.base/"pushes").read_text().splitlines()), 1)
 
+        status = self.run_gate("land", self.a, root=self.one)
+        proof = dict(attempt=status["attempt"], exited=True, failed="confirmed rejection")
+        recovery = dict(request=self.a, proof=proof)
+        self.run_gate("retry_push", dict(recovery, proof=dict(proof, exited=False)),
+                      root=self.one, ok=False)
+        self.assertTrue(self.run_gate("retry_push", recovery, root=self.one)["run"])
+        self.interrupted_push()
+        self.run_gate("retry_push", recovery, root=self.one, ok=False)
+        (self.base/"fail").unlink()
+        proof["attempt"] = self.run_gate("land", self.a, root=self.one)["attempt"]
+        self.assertTrue(self.run_gate("retry_push", recovery, root=self.one)["run"])
+        self.interrupted_push()
+        self.assertEqual(self.run_gate("reconcile", self.a, root=self.one)["state"], "synced")
+        self.assertEqual(len((self.base/"pushes").read_text().splitlines()), 3)
+        self.assertTrue(self.run_gate("enqueue", dict(self.request, issue=3))["send"])
+
+    def test_withdraw_landing(self):
+        self.push_fixture()
+        watcher = dict(wait="paused", session="scheduler")
+        self.assertEqual(self.run_gate("watch_main", watcher)["state"], "waiting")
+        recovery = dict(request=self.a, proof=dict(exited=True, failed="invalid merge", attempt=None))
+        self.run_gate("withdraw_land", recovery, root=self.one, ok=False)
+        # Keep the failed merge on its own branch in this disposable repository.
+        self.git("branch", "-m", "failed-merge")
+        self.git("switch", "-q", "-c", "main", self.base_sha)
+        result = self.run_gate("withdraw_land", recovery, root=self.one)
+        self.assertEqual(result["state"], "stale")
+        self.assertIn(watcher, result["notify"])
+        self.assertTrue(self.run_gate("land", self.b, root=self.two)["run"])
+
     def test_bad_tree_not_pushed(self):
         self.push_fixture()
-        self.save_files(self.root, {"one": "changed after review"})
+        wrong = self.save_files(self.root, {"one": "changed after review"})
+        # Both parents match, only the tree is wrong.
+        bad = self.git("-c", "user.name=Demo", "-c", "user.email=demo@users.noreply.github.com",
+                       "commit-tree", wrong+"^{tree}", "-p", self.base_sha, "-p", "one", "-m", "bad")
+        self.git("branch", "-m", "original")
+        self.git("switch", "-q", "-c", "main", bad)
         self.interrupted_push()
         self.assertFalse((self.base/"pushes").exists())
 
