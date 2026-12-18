@@ -42,11 +42,11 @@ B 的 terminal 留給 B。指定的既有 terminal 無法使用時（例如已�
 ## 開 issue session
 
 依 [queue.md](queue.md) 排程（含確認並派工的單張）時，排程者先依上文「核對 Orca runtime」，
-標記單按 [confirm.md](confirm.md) 取得當次新登記才送出。再依
+每張按 [confirm.md](confirm.md) 取得當次新登記才送出。再依
 `$orchestration` 的即時指引為目前這一張啟動一個 worker：agent 是排程者自己的類型，
 worktree 用排程者所在的主要 worktree（issue worktree 由 issue session 依上文建立），
-spec 是 queue.md 的一句話 prompt。標記單把就緒回執與可核對的 worker 識別綁回原嘗試。
-回執不明或失敗時照即時指引查原工作，不自行重派。就緒後結束回合，等 `worker_done`。
+spec 是 queue.md 的一句話 prompt。每張都把就緒回執綁回原嘗試。worker 使用 Orca 前言的完整 Dispatch ID（含 ctx_，不加前綴）。
+回執不明或失敗時照即時指引查原工作，不自行重派。就緒後依 queue 派完本輪就緒單再結束回合，等 `worker_done`。
 
 issue session 自己也是 worker，照上文派送 Agent B；它的回報寫在 `worker_done` 內文。
 outcome 為 `succeeded` 只表示它已停下來回報，結果從內文讀取。要把使用者的決定送回

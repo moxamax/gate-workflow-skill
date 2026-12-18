@@ -1,6 +1,6 @@
 # Orca 工作流程技能包
 
-用 `gate-workflow` 從一句目標開始，先試看成果，再決定要不要開工。你可以一次核准整批 GitHub issue，讓 agent 依序開發、獨立驗收、修正和交付。進度記在各張 issue，結果回到原對話。
+用 `gate-workflow` 從一句目標開始，先試看成果，再決定要不要開工。你可以一次核准整批 GitHub issue，讓 agent 依核准順序開發、獨立驗收、修正和交付。進度記在各張 issue，結果回到原對話。
 
 | 你想做的事 | 從這裡開始 |
 | --- | --- |
@@ -102,6 +102,12 @@ npx skills list --global
 
 > **本例的交付回報**　首頁預設只列待決定事項，其他工作可展開。已驗證載入中不誤報空清單，缺少影響資料時有明確提示。`#41`、`#42` 都已合併、推送並結案。沒有待人工確認項目，未部署。
 
+## 平行開發
+
+新批次全都直接合併時，可在核准前選「平行」。例如登入和報表各自開工，權限只等登入合併。
+舊批次、沒選平行或有 PR 時仍依序。另開對話只點名報表，就只處理報表。
+同機共用 Git 目錄的對話都要用新版，先核清舊工作。無標記的舊單也要用工具認領和排交付名額。
+
 ## 操作既有 issue
 
 下列指令各自獨立，請換成實際單號。範例假設目前使用 Codex，若改用 Claude Code 開發，可把「B 用 Claude」換成「B 用 Codex」。只查進度不會開工。
@@ -130,12 +136,12 @@ npx skills list --global
 - **何時驗。** 預設每張只做[最終整合驗收](skills/gate-workflow/references/reviewer.md)。涉及外部操作、資料遷移、安全或核心流程時逐 Gate 驗收。最後一個 Gate 和整體預設由同一位 B 分別判定，共用重疊驗證。專案可在 agent 指令中調整驗收節奏與草審規則。
 - **如何減少重跑。** [一般唯讀情境測試](skills/gate-workflow/references/scenario-tests.md)只開必要工具。無論使用哪種 agent，只要支援就優先採低推理強度。中斷後按角色和 agent 類型核對紀錄，只補缺題與受影響的題目。B 本身仍依原定要求獨立驗收。
 - **如何交付。** 預設在最終整合通過後合併並推送預設分支。[PR 交付](skills/gate-workflow/references/delivery.md)會建立或更新 PR，等待指定的人合併。尚未核准的外部操作或未說明的部署會先停下來詢問。
-- **何時暫停。** 核准條件衝突、B 無法取得、驗收受阻、A 反駁退件或[返工達停止條件](skills/gate-workflow/references/rework.md)時，排程者會說明卡在哪裡，後續 issue 暫不開始。
+- **何時暫停。** 核准條件衝突、B 無法取得、驗收受阻、A 反駁退件或[返工達停止條件](skills/gate-workflow/references/rework.md)時，排程者會說明卡在哪裡，依序時暫停後續單，平行時暫停受影響的單。
 - **哪些要你確認。** 「人工確認」由你判斷，agent 不代勾。若只剩主觀體感待確認，其餘交付照常完成，issue 保持開啟。
 
 ## 執行環境與隱私
 
-探索後的[確認與建單](skills/gate-workflow/references/confirm.md)需要 Python 3.9 以上、Git、已登入 GitHub.com 的 GitHub CLI，以及可寫入 Git 共用目錄、支援 Unix 檔案鎖的環境。同一份 repo 的工作目錄共用操作紀錄，不同 clone 之間沒有共用鎖。
+開工及探索後的[確認與建單](skills/gate-workflow/references/confirm.md)需要 Python 3.9 以上、Git、已登入 GitHub.com 的 GitHub CLI，以及可寫入 Git 共用目錄、支援 Unix 檔案鎖的環境。同一份 repo 的工作目錄共用操作紀錄，不同 clone 之間沒有共用鎖。
 
 [多張接力](skills/gate-workflow/references/queue.md)需要能開啟獨立對話並取回結果。在 Orca 內使用 [Orca 編排](skills/gate-workflow/references/orca.md)。其他環境若無法自動開新對話，完成第一張後會請你另開對話接續。
 

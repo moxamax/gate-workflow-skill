@@ -9,6 +9,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 import uuid
 
 sys.dont_write_bytecode = True
@@ -74,6 +75,9 @@ def actors(roles, families):
 def present(repo, draft, identity, version, existing=None):
     fields = {"summary", "preview", "delivery", "permissions", "roles", "issues",
               "cadence", "push", "exceptions"}
+    if "scheduling" in draft:
+        require(draft["scheduling"] in ("parallel", "serial"), "invalid_scheduling")
+        fields.add("scheduling")
     extended = fields | {"families"}
     require(set(draft) in (fields, extended), "draft_fields")
     issues = draft["issues"]
@@ -102,6 +106,11 @@ def present(repo, draft, identity, version, existing=None):
         if original:
             label += f"［已建 v{original}］"
         order.append(label)
+    if draft.get("scheduling") == "parallel":
+        require(all(item["method"] == "merge" for item in items), "parallel_merge_only")
+        order.append("平行開發，直接合併。")
+    elif "scheduling" in draft:
+        order.append("依序開發。")
     roles = draft["roles"]
     modes = ["create"]
     options = []
@@ -128,16 +137,20 @@ def present(repo, draft, identity, version, existing=None):
 
 
 @contextmanager
-def ledger(root):
+def ledger(root, wait):
     common = root / git(root, "rev-parse", "--git-common-dir")
     directory = common / "gate-workflow"
     directory.mkdir(mode=0o700, exist_ok=True)
     with (directory / "lock").open("ab") as lock:
         # A POST inherits the lock: loss of the driver cannot release a live send.
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Stop("busy")
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                require(time.monotonic() < deadline, "busy")
+                time.sleep(0.1)
         with closing(sqlite3.connect(directory / "operations.sqlite3")) as db:
             db.row_factory = sqlite3.Row
             db.execute("""CREATE TABLE IF NOT EXISTS plans (
@@ -160,6 +173,7 @@ def ledger(root):
                 PRIMARY KEY(plan,ordinal))""")
             db.execute("""CREATE TABLE IF NOT EXISTS deliveries (
                 token TEXT PRIMARY KEY, head TEXT, merged TEXT, pr INTEGER, source TEXT)""")
+            db.execute("CREATE TABLE IF NOT EXISTS parallel_plans (plan TEXT PRIMARY KEY)")
             yield db, lock
 
 
@@ -176,6 +190,9 @@ def save(db, plan):
             ON CONFLICT(id) DO UPDATE SET version=excluded.version,
             fingerprint=excluded.fingerprint, mode=NULL, reply=NULL""",
                    (plan["id"], plan["repo"], plan["version"], digest(plan)))
+        db.execute("DELETE FROM parallel_plans WHERE plan=?", (plan["id"],))
+        if plan.get("scheduling") == "parallel":
+            db.execute("INSERT INTO parallel_plans VALUES (?)", (plan["id"],))
         db.execute("DELETE FROM slots WHERE plan=?", (plan["id"],))
         db.executemany("INSERT INTO slots VALUES (?,?,?,?,?)", [
             (plan["id"], item["number"], item["method"], json.dumps(item["depends"]),
@@ -231,11 +248,25 @@ def content(item):
     return digest([text(item["title"]), text(item["body"])])
 
 
-def check_issue(repo, number, expected, started=None):
+def check_unmarked(item):
+    body = item["body"] or ""
+    require(not re.search(r"計畫\s+[a-fA-F0-9-]{8,}", body), "recover_only")
+    return body
+
+
+def unmarked(item):
+    body = check_unmarked(item)
+    return digest([text(item["title"]), body.replace("\r\n", "\n")])
+
+
+def check_issue(repo, number, expected, started=None, *, legacy=False):
     remote = read(repo, f"issues/{number}")
     require(issue_number(remote) == number and "pull_request" not in remote
             and remote["state"] == "open", "issue_mismatch")
-    if started:
+    if legacy:
+        actual = unmarked(remote)
+        require(started or expected == actual, "issue_mismatch")
+    elif started:
         marker = rf"^計畫 {started['plan']} / v[1-9]\d* / {started['ordinal']}$"
         require(re.search(marker, text(remote["body"]), re.M), "marker_missing")
     else:
@@ -250,9 +281,17 @@ def bind(db, plan, item, number):
             and link["content"] == content(item), "binding_conflict")
 
 
-def binding(db, repo, number):
+def binding(db, repo, number, *, allow_old=False):
     require(type(number) is int and number > 0, "bad_issue")
     row = db.execute("SELECT * FROM bindings WHERE repo=? AND issue=?", (repo, number)).fetchone()
+    if not row and allow_old:
+        require(not job(db, repo, number) and not db.execute(
+            """SELECT 1 FROM attempts a JOIN plans p ON a.plan=p.id
+               WHERE p.repo=? AND a.receipt=?""", (repo, number)).fetchone(), "recover_only")
+        remote = read(repo, f"issues/{number}")
+        require(issue_number(remote) == number and remote["state"] == "open"
+                and "pull_request" not in remote, "issue_mismatch")
+        return dict(repo=repo, issue=number, plan=None, ordinal=None, content=unmarked(remote))
     require(row, "recover_only")
     return row
 
@@ -263,11 +302,12 @@ def job(db, repo, number):
 
 
 def progress(db, link, row, *, send=False, begin=False):
-    ticket = dict(repo=link["repo"], issue=link["issue"], plan=link["plan"],
-                  ordinal=link["ordinal"], fingerprint=link["content"])
+    ticket = dict(repo=link["repo"], issue=link["issue"], fingerprint=link["content"])
+    if link["plan"]:
+        ticket.update(plan=link["plan"], ordinal=link["ordinal"])
     if row:
         ticket["attempt"] = row["token"]
-        required = dependencies(db, link)
+        required = dependencies(db, link) if link["plan"] else []
         if required:
             ticket["requires"] = required
     return dict(state=row["state"] if row else "idle", ticket=ticket, send=send, begin=begin)
@@ -333,17 +373,29 @@ def verify_delivery(root, main, link, head, merged, pr):
         require(head == merged or git(root, "rev-parse", merged+"^2") == head, "merge_mismatch")
     remote = read(repo, f"issues/{link['issue']}")
     require(issue_number(remote) == link["issue"] and "pull_request" not in remote, "not_issue")
-    sections = re.split(r"(?m)^#{1,6} +", text(remote["body"]))
+    if link["plan"]:
+        body = text(remote["body"])
+    else:
+        body = check_unmarked(remote)
+    sections = re.split(r"(?m)^#{1,6} +", body)
     manual = any(s.split("\n", 1)[0].strip() == "人工確認"
                  and re.search(r"(?m)^ *[-*] +\[ \] +\S", s) for s in sections[1:])
     require(remote["state"] == ("open" if manual else "closed"), "closure_mismatch")
 
 
+def parallel(db, identity):
+    return db.execute("SELECT 1 FROM parallel_plans WHERE plan=?", (identity,)).fetchone() is not None
+
+
 def batch_gate(db, root, link, *, delivery=False):
+    if not link["plan"]:
+        return main_version(root, link["repo"])
     if not delivery and slot(db, link)["method"] == "single":
         return
     identity, repo = link["plan"], link["repo"]
     main = main_version(root, repo)
+    concurrent = parallel(db, identity)
+    required = json.loads(slot(db, link)["deps"])
     matches = inventory(dict(id=identity, repo=repo))
     others = db.execute("SELECT * FROM bindings WHERE plan=?", (identity,)).fetchall()
     require(len(others) == len(matches), "missing_mapping")
@@ -354,6 +406,8 @@ def batch_gate(db, root, link, *, delivery=False):
         require(matches.get(ordinal) == (number, slot(db, other)["version"])
                 and attempt and attempt["verified"] and attempt["receipt"] == number,
                 "missing_mapping")
+        if concurrent and ordinal not in required:
+            continue
         if ordinal > link["ordinal"]:
             check_issue(repo, number, other["content"])
         if ordinal < link["ordinal"]:
@@ -372,7 +426,7 @@ def deliver(db, root, repo, data):
     require(row and row["state"] in ("claimed", "waiting_pr")
             and ticket == progress(db, link, row)["ticket"]
             and digest(text(data["worker"])) == row["worker"], "wrong_attempt")
-    method = slot(db, link)["method"]
+    method = slot(db, link)["method"] if link["plan"] else "single"
     head = text(data["head"])
     source = digest(text(data["source"]))
     pr = data.get("pr")
@@ -398,13 +452,36 @@ def deliver(db, root, repo, data):
     return progress(db, link, job(db, repo, link["issue"]))
 
 
-def sequence(db, repo, identity):
-    rows = db.execute("""SELECT s.*, b.issue FROM slots s LEFT JOIN bindings b
+def sequence(db, repo, identity, requested=None):
+    rows = db.execute("""SELECT s.*, b.issue, b.content FROM slots s LEFT JOIN bindings b
                        USING(plan,ordinal) WHERE s.plan=? ORDER BY ordinal""", (identity,)).fetchall()
     require(rows, "recover_only")
     for row in rows:
         if not row["issue"]:
             return dict(action="check_or_create", ordinal=row["ordinal"])
+    if parallel(db, identity):
+        states = {}
+        blocked = []
+        waiting = None
+        for row in rows:
+            current_job = job(db, repo, row["issue"])
+            state = current_job["state"] if current_job else "idle"
+            states[row["ordinal"]] = state
+            if state == "delivered" or requested not in (None, row["issue"]):
+                continue
+            item = dict(issue=row["issue"], ordinal=row["ordinal"], blocked=blocked)
+            if state == "idle" and all(states[i] == "delivered" for i in json.loads(row["deps"])):
+                try:
+                    check_issue(repo, row["issue"], row["content"])
+                except Stop as error:
+                    if error.args[0] != "issue_mismatch":
+                        raise
+                    blocked.append(row["issue"])
+                else:
+                    return dict(action="dispatch", **item)
+            if not waiting or state == "ended":
+                waiting = dict(action="resume" if state == "ended" else "wait", **item)
+        return waiting or dict(action="complete")
     for row in rows:
         current_job = job(db, repo, row["issue"])
         state = current_job["state"] if current_job else "idle"
@@ -424,8 +501,10 @@ def preflight(db, repo, numbers):
         require(issue_number(remote) == n and "pull_request" not in remote
                 and remote["state"] == "open", "issue_mismatch")
         link = db.execute("SELECT * FROM bindings WHERE repo=? AND issue=?", (repo, n)).fetchone()
-        if link or re.search(r"(?m)^計畫 [a-f0-9-]{36} / v", remote["body"] or ""):
-            require(link and link["content"] == content(remote), "recover_only")
+        if link:
+            require(link["content"] == content(remote), "recover_only")
+        else:
+            check_unmarked(remote)
     return dict(checked=numbers)
 
 
@@ -437,7 +516,7 @@ def dispatch(db, root, repo, action, data):
     require(set(data) == fields[action] | {"targets", "source"}, "dispatch_fields")
     resume = action == "resume"
     number = data["ticket"]["issue"] if resume else data["issue"]
-    link = binding(db, repo, number)
+    link = binding(db, repo, number, allow_old=action in ("direct", "enqueue"))
     targets = target_types(data)
     source = digest(text(data["source"]))
     prior = job(db, repo, link["issue"])
@@ -463,16 +542,24 @@ def dispatch(db, root, repo, action, data):
         # Separate, explicit "start issue" never upgrades the original create-only choice.
         approved = db.execute("SELECT * FROM plans WHERE id=?", (link["plan"],)).fetchone()
         reply = digest(text(data["reply"]))
-        require(approved and reply != approved["reply"], "separate_start_required")
+        if link["plan"]:
+            require(approved and approved["mode"] and reply != approved["reply"],
+                    "separate_start_required")
     if prior and not resume:
         return progress(db, link, prior)
-    selected = sequence(db, repo, link["plan"])
-    require(selected.get("issue") == number, "out_of_order")
+    if link["plan"]:
+        selected = sequence(db, repo, link["plan"], None if action == "dispatch" else number)
+        require(selected.get("issue") == number and
+                selected["action"] == ("resume" if resume else "dispatch"), "out_of_order")
     batch_gate(db, root, link)
-    check_issue(repo, number, link["content"], link if continuing else None)
+    check_issue(repo, number, link["content"], link if continuing else None,
+                legacy=not link["plan"])
     with db:
         db.execute("BEGIN IMMEDIATE")
         require(job(db, repo, number) == prior, "stale_dispatch")
+        if not link["plan"] and not prior:
+            db.execute("INSERT INTO bindings VALUES (?, ?, NULL, NULL, ?)",
+                       (repo, number, link["content"]))
         db.execute("""INSERT INTO jobs(repo,issue,token,targets,source,approval,state,
                    claimed,worker,receipt,previous) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                    (repo, number, uuid.uuid4().hex, digest(targets), source, reply,
@@ -507,7 +594,8 @@ def receive(db, root, repo, action, data):
     if row["state"] in ("claimed", "waiting_pr"):
         return progress(db, link, row)
     batch_gate(db, root, link)
-    check_issue(repo, link["issue"], link["content"], link if row["claimed"] else None)
+    check_issue(repo, link["issue"], link["content"], link if row["claimed"] else None,
+                legacy=not link["plan"])
     with db:
         db.execute("BEGIN IMMEDIATE")
         require(job(db, repo, link["issue"]) == row, "stale_dispatch")
@@ -707,7 +795,14 @@ def pending_item(db, plan):
 
 def run(root, action, data, timeout):
     repo = repository(root)
-    with ledger(root) as (db, lock):
+    scheduling = action in {"dispatch", "direct", "enqueue", "resume", "claim", "receipt",
+                            "next", "preflight", "lookup", "deliver"}
+    with ledger(root, timeout if scheduling else 0) as (db, lock):
+        if scheduling and action != "deliver":
+            # A scheduler in a linked checkout must still verify the shared main checkout.
+            first = git(root, "worktree", "list", "--porcelain", "-z").split("\0", 1)[0]
+            root = Path(first.removeprefix("worktree "))
+            require(repository(root) == repo, "wrong_repository")
         if action == "show":
             return save(db, present(repo, data, str(uuid.uuid4()), 1))
         if action == "deliver":
@@ -715,7 +810,8 @@ def run(root, action, data, timeout):
         if action == "preflight":
             return preflight(db, repo, data["issues"])
         if action == "lookup":
-            return progress(db, binding(db, repo, data["issue"]), job(db, repo, data["issue"]))
+            link = binding(db, repo, data["issue"], allow_old=True)
+            return progress(db, link, job(db, repo, data["issue"]))
         if action in ("dispatch", "direct", "enqueue", "resume"):
             return dispatch(db, root, repo, action, data)
         if action in ("receipt", "claim"):

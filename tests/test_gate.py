@@ -526,6 +526,143 @@ class GateTest(unittest.TestCase):
             dict(number=i, title=f"交付 {i}", body=f"案例 {i}", method="merge",
                  depends=[i-1] if i > 1 else []) for i in range(1, count+1)])
 
+
+    def test_parallel_option(self):
+        draft = dict(self.batch(), scheduling="parallel")
+        plan = self.run_gate("show", draft)
+        self.assertIn("平行", plan["summary"])
+        self.run_gate("confirm", dict(plan=dict(plan, scheduling="serial"),
+                                      mode="start", reply="one"), ok=False)
+        draft["issues"][1]["method"] = "pr"
+        self.run_gate("show", draft, ok=False)
+        self.run_gate("show", dict(self.draft, scheduling="parallel"), ok=False)
+
+
+    def parallel(self):
+        self.start_main()
+        draft = dict(self.batch(), scheduling="parallel")
+        draft["issues"][2]["depends"] = []
+        data = self.batch_confirm(draft)
+        for _ in range(3):
+            self.run_gate("step", data)
+        return data
+
+    def test_parallel_ready(self):
+        data = self.parallel()
+        self.assertEqual(self.run_gate("next", data)["issue"], 41)
+        first = self.run_gate("dispatch", self.first)["ticket"]
+        self.assertEqual(self.run_gate("next", data)["issue"], 43)
+        last = self.run_gate("dispatch", dict(self.first, issue=43))["ticket"]
+        for ticket in (last, first):
+            worker = dict(ticket=ticket, worker=str(ticket["issue"]), source="runtime")
+            self.assertTrue(self.run_gate("claim", dict(worker, targets=self.targets))["begin"])
+            items = json.loads(self.remote.read_text())
+            item = items[ticket["ordinal"]-1]
+            item.update(body="PASS " + item["body"], state="closed")
+            self.remote.write_text(json.dumps(items))
+            self.assertEqual(self.run_gate("next", data)["action"], "wait")
+            self.run_gate("dispatch", dict(self.first, issue=42), ok=False)
+            sha = self.commit("delivered")
+            (self.base / "tip").write_text(sha)
+            self.run_gate("deliver", dict(worker, head=sha, merge=sha, result="closed"))
+        self.assertEqual(self.run_gate("next", data)["issue"], 42)
+        second = self.run_gate("dispatch", dict(self.first, issue=42))
+        self.assertEqual(second["ticket"]["requires"], [dict(ordinal=1, issue=41, merge=sha)])
+
+
+    def test_legacy_claim(self):
+        self.start_main()
+        issue = dict(number=7, title="old", body=None, state="open")
+        self.remote.write_text(json.dumps([issue]))
+        draft = self.start_draft()
+        targets = dict(roles=draft["roles"], families=draft["families"])
+        request = dict(issue=7, reply="new", source="scheduler", targets=targets)
+        self.assertEqual(self.run_gate("lookup", dict(issue=7))["state"], "idle")
+        ticket = self.run_gate("enqueue", request)["ticket"]
+        self.assertNotIn("plan", ticket)
+        claim = dict(ticket=ticket, worker="one", source="worker", targets=targets)
+        self.update_first(body="edited")
+        self.run_gate("claim", claim, ok=False)
+        self.update_first(body=None)
+        self.assertTrue(self.run_gate("claim", claim)["begin"])
+        self.assertFalse(self.run_gate("direct", dict(request, worker="two"))["begin"])
+        self.remote.write_text(json.dumps([dict(issue, state="closed")]))
+        result = self.run_gate("deliver", dict(ticket=ticket, source="done", worker="one",
+                               result="closed", head=self.base_sha, merge=self.base_sha))
+        self.assertEqual(result["state"], "delivered")
+        self.assertFalse(self.posts())
+
+
+    def race(self, left, right):
+        other = self.base / "other"
+        if not other.exists():
+            self.git("worktree", "add", "-q", "--detach", str(other))
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            calls = [pool.submit(self.run_gate, action, data, root=root)
+                     for root, (action, data) in zip((other, self.root), (left, right))]
+            return [call.result() for call in calls]
+
+    def test_race_claims(self):
+        self.parallel()
+        manual = dict(issue=41, reply="new", source="scheduler", targets=self.targets)
+        for n, pair in [(41, (("dispatch", self.first), ("enqueue", manual))),
+                        (7, (("enqueue", dict(manual, issue=7)),)*2)]:
+            if n == 7:
+                items = json.loads(self.remote.read_text())
+                items.append(dict(number=7, title="old", body=None, state="open"))
+                self.remote.write_text(json.dumps(items))
+            results = self.race(*pair)
+            self.assertEqual(sum(r["send"] for r in results), 1)
+            self.assertEqual(results[0]["ticket"], results[1]["ticket"])
+            claim = dict(ticket=results[0]["ticket"], worker="one", source="ready",
+                         targets=self.targets)
+            taken = self.race(("claim", claim), ("claim", claim))
+            self.assertEqual(sum(r["begin"] for r in taken), 1)
+
+
+    def test_parallel_block(self):
+        data = self.parallel()
+        self.update_first(title="changed before start")
+        self.run_gate("dispatch", self.first, ok=False)
+        result = self.run_gate("next", data)
+        self.assertEqual(result["issue"], 43)
+        self.assertEqual(result["blocked"], [41])
+        self.assertTrue(self.run_gate("dispatch", dict(self.first, issue=43))["send"])
+        self.run_gate("enqueue", dict(issue=42, reply="manual", targets=self.targets,
+                                      source="checked"), ok=False)
+        self.assertEqual(self.run_gate("next", data)["action"], "wait")
+
+
+    def test_upgrade_ledger(self):
+        current = self.cli
+        self.cli = current.with_name("old_gate.py")
+        self.cli.write_bytes(subprocess.check_output([
+            "git", "-C", str(SKILL), "show",
+            "2ca7b4468c8776bb6eebf6f05e78d0320bbb66c7:skills/gate-workflow/scripts/gate.py"]))
+        self.worked()
+        self.cli = current
+        self.assertEqual(self.run_gate("status", self.data)["items"][0]["state"], "claimed")
+        self.assertFalse(self.run_gate("dispatch", self.first)["send"])
+        self.assertFalse(self.run_gate("claim", dict(self.worker, targets=self.targets))["begin"])
+        self.update_first(state="closed")
+        self.assertEqual(self.run_gate("deliver", self.report)["state"], "delivered")
+        self.assertFalse(self.run_gate("dispatch", self.first)["send"])
+        self.assertEqual(self.run_gate("next", self.data)["issue"], 42)
+
+
+    def test_named_only(self):
+        data = self.parallel()
+        request = dict(issue=43, reply="one", source="manual", targets=self.targets)
+        self.assertTrue(self.run_gate("enqueue", request)["send"])
+        self.assertEqual(self.run_gate("lookup", dict(issue=41))["state"], "idle")
+        self.assertEqual(self.run_gate("next", data)["issue"], 41)
+        items = json.loads(self.remote.read_text())
+        self.remote.write_text(json.dumps(items + [dict(items[0], number=8)]))
+        self.assertEqual(self.run_gate("enqueue", dict(request, issue=8),
+                                       ok=False)["stop"], "recover_only")
+        self.run_gate("dispatch", self.first, ok=False)
+
     def test_layout(self):
         plan = self.run_gate("show", self.batch())
         self.assertIn("2. 交付 2", plan["summary"])
