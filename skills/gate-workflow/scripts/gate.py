@@ -174,6 +174,9 @@ def ledger(root, wait):
             db.execute("""CREATE TABLE IF NOT EXISTS deliveries (
                 token TEXT PRIMARY KEY, head TEXT, merged TEXT, pr INTEGER, source TEXT)""")
             db.execute("CREATE TABLE IF NOT EXISTS parallel_plans (plan TEXT PRIMARY KEY)")
+            db.execute("""CREATE TABLE IF NOT EXISTS resources (
+                seq INTEGER PRIMARY KEY, wait TEXT UNIQUE, token TEXT, session TEXT,
+                request TEXT, keys TEXT, state TEXT)""")
             yield db, lock
 
 
@@ -451,7 +454,16 @@ def deliver(db, root, repo, data):
         db.execute("INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?,?)",
                    (row["token"], head, merged, pr, source))
         db.execute("UPDATE jobs SET state=? WHERE token=?", (state, row["token"]))
-    return progress(db, link, job(db, repo, link["issue"]))
+        result = progress(db, link, job(db, repo, link["issue"]))
+        if state == "delivered":
+            watchers = db.execute("""SELECT session,wait FROM resources
+                                     WHERE token=? AND state='watching' ORDER BY seq""",
+                                  (row["token"],)).fetchall()
+            if watchers:
+                result["notify"] = [dict(w) for w in watchers]
+                db.execute("UPDATE resources SET state='released' WHERE token=? AND state='watching'",
+                           (row["token"],))
+    return result
 
 
 def sequence(db, repo, identity, requested=None):
@@ -795,8 +807,110 @@ def pending_item(db, plan):
     return None
 
 
+CATEGORIES = {"port", "database", "browser", "simulator", "reviewer"}
+
+
+def resource_keys(root, needs):
+    require(isinstance(needs, list) and needs and set(needs) <= CATEGORIES | {"unknown"},
+            "invalid_needs")
+    names = {}
+    rules = root / "AGENTS.md"
+    if rules.exists():
+        for line in rules.read_text(encoding="utf-8").splitlines():
+            if not re.match(r"^\s*gate-resource\b", line):
+                continue
+            match = re.fullmatch(r"gate-resource\s+([a-z]+)=([a-z0-9-]+)", line.strip())
+            require(match and match[1] in CATEGORIES, "invalid_declaration")
+            kind, name = match.groups()
+            require(names.setdefault(kind, name) == name, "conflicting_declaration")
+    return [[kind, names.get(kind)] for kind in sorted(set(needs))]
+
+
+def overlap(kind, name, prior, other):
+    if "unknown" in (kind, prior):
+        # The reviewer reservation spans B's work, including B's own test-environment lock.
+        return "reviewer" not in (kind, prior)
+    if name and other:
+        return name == other
+    return kind == prior
+
+
+def eligible(db):
+    # Earlier waiters keep their place on every requested resource without holding any.
+    earlier = []
+    for row in db.execute("SELECT * FROM resources WHERE state IN ('held','waiting') ORDER BY seq"):
+        keys = json.loads(row["keys"])
+        if row["state"] == "waiting" and not any(
+                overlap(kind, name, prior, other) for kind, name in keys for prior, other in earlier):
+            yield row
+        earlier.extend(keys)
+
+
+def resource(db, root, repo, action, data):
+    ticket = data["ticket"]
+    link = binding(db, repo, ticket["issue"])
+    row = job(db, repo, link["issue"])
+    require(row and ticket == progress(db, link, row)["ticket"], "wrong_attempt")
+    session, wait = text(data["session"]), text(data["wait"])
+    require(re.fullmatch("[a-zA-Z0-9_-]{1,80}", wait), "invalid_wait")
+    request = digest(data)
+    step = db.execute("SELECT * FROM resources WHERE wait=?", (wait,)).fetchone()
+    require(not step or step["request"] == request, "wrong_step")
+    if action == "watch":
+        require(set(data) == {"ticket", "session", "wait"}, "watch_fields")
+        if row["state"] == "delivered":
+            return dict(state="delivered")
+        if not step:
+            with db:
+                db.execute("""INSERT INTO resources(wait,token,session,request,state)
+                           VALUES (?,?,?,?,'watching')""", (wait, row["token"], session, request))
+        return dict(state="waiting")
+    require(row["state"] == "claimed", "wrong_attempt")
+    require(data["role"] in ("A", "B"), "invalid_role")
+    if action == "release":
+        require(step and step["state"] in ("held", "released"), "not_held")
+        if step["state"] == "released":
+            return dict(state="released", notify=[])
+        with db:
+            before = {r["wait"] for r in eligible(db)}
+            db.execute("UPDATE resources SET state='released' WHERE wait=?", (wait,))
+            notify = [dict(session=r["session"], wait=r["wait"])
+                      for r in eligible(db) if r["wait"] not in before]
+        return dict(state="released", notify=notify)
+    if step and step["state"] != "waiting":
+        return dict(state=step["state"], run=False)
+    resources = resource_keys(root, data["needs"])
+    if "reviewer" in data:
+        require("reviewer" in data["needs"], "missing_reviewer")
+        resources.append(["reviewer", "target:" + digest(text(data["reviewer"]))])
+    keys = json.dumps(resources)
+    with db:
+        if not step:
+            db.execute("""INSERT INTO resources(wait,token,session,request,keys,state)
+                       VALUES (?,?,?,?,?,'waiting')""", (wait, row["token"], session, request, keys))
+        else:
+            require(step["keys"] == keys, "resources_changed")
+        if not any(r["wait"] == wait for r in eligible(db)):
+            return dict(state="waiting", run=False)
+        db.execute("UPDATE resources SET state='held' WHERE wait=?", (wait,))
+    return dict(state="held", run=True)
+
+
 def run(root, action, data, timeout):
     repo = repository(root)
+    if action in ("acquire", "release", "watch"):
+        for delay in (1, 2, 4, None):
+            try:
+                with ledger(root, 0) as (db, lock):
+                    return resource(db, root, repo, action, data)
+            except Stop as error:
+                if error.args[0] != "busy":
+                    raise
+            except sqlite3.OperationalError as error:
+                if "locked" not in str(error):
+                    raise
+            require(delay, "busy")
+            time.sleep(delay)
     scheduling = action in {"dispatch", "direct", "enqueue", "resume", "claim", "receipt",
                             "next", "preflight", "lookup", "deliver"}
     with ledger(root, timeout if scheduling else 0) as (db, lock):

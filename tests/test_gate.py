@@ -682,6 +682,118 @@ class GateTest(unittest.TestCase):
         self.assertTrue(self.run_gate("direct", dict(request, issue=8, worker="two"))["begin"])
         self.assertEqual(self.run_gate("lookup", dict(issue=9), ok=False)["stop"], "recover_only")
 
+
+    def resource_step(self, issue, role, key, *needs):
+        ticket = self.run_gate("lookup", dict(issue=issue))["ticket"]
+        return dict(ticket=ticket, role=role, wait=key, session="local-" + key,
+                    needs=list(needs))
+
+    def two_jobs(self):
+        self.parallel()
+        for issue in (41, 43):
+            ticket = self.run_gate("dispatch", dict(self.first, issue=issue))["ticket"]
+            self.run_gate("claim", dict(ticket=ticket, targets=self.targets,
+                                        worker=str(issue), source="test"))
+
+    def test_resource_fifo(self):
+        self.two_jobs()
+        a = self.resource_step(41, "A", "first", "simulator")
+        b = self.resource_step(43, "B", "next", "database", "simulator")
+        c = self.resource_step(41, "B", "last", "database")
+        self.assertTrue(self.run_gate("acquire", a)["run"])
+        for step in (b, c):
+            self.assertEqual(self.run_gate("acquire", step)["state"], "waiting")
+        free = self.resource_step(43, "A", "free", "browser")
+        self.assertTrue(self.run_gate("acquire", free)["run"])
+        self.run_gate("release", dict(a, session="other"), ok=False)
+        self.assertFalse(self.run_gate("acquire", b)["run"])
+        self.assertEqual(self.run_gate("release", a)["notify"],
+                         [dict(session="local-next", wait="next")])
+        self.assertFalse(self.run_gate("acquire", c)["run"])
+        self.assertTrue(self.run_gate("acquire", b)["run"])
+        self.assertFalse(self.run_gate("acquire", b)["run"])
+        self.assertEqual(self.run_gate("release", b)["notify"][0]["wait"], "last")
+        self.assertTrue(self.run_gate("acquire", c)["run"])
+        self.assertFalse(self.run_gate("acquire", b)["run"])
+
+
+    def test_resource_names(self):
+        self.two_jobs()
+        other = self.base / "linked"
+        self.git("worktree", "add", "-q", "--detach", str(other))
+        a = self.resource_step(41, "A", "alpha", "simulator")
+        b = self.resource_step(43, "B", "beta", "simulator")
+        (self.root / "AGENTS.md").write_text("gate-resource simulator=ios-local")
+        rules = other / "AGENTS.md"
+        rules.write_text("gate-resource simulator=android-local")
+        self.assertTrue(self.run_gate("acquire", a)["run"])
+        self.assertTrue(self.run_gate("acquire", b, root=other)["run"])
+        for declaration in ("bad=x", "port=UP", "port=a_b", "port=x\ngate-resource port=y"):
+            rules.write_text("gate-resource " + declaration)
+            self.run_gate("acquire", dict(b, wait="invalid"), root=other, ok=False)
+        rules.write_text("gate-resource port=ios-local")
+        port = dict(b, wait="same", needs=["port"])
+        self.assertFalse(self.run_gate("acquire", port, root=other)["run"])
+        self.run_gate("release", a)
+        self.assertTrue(self.run_gate("acquire", port, root=other)["run"])
+        rules.unlink()
+        self.assertFalse(self.run_gate("acquire", dict(b, wait="all-sims"), root=other)["run"])
+        self.assertFalse(self.run_gate("acquire", dict(b, wait="all", needs=["unknown"]))["run"])
+        self.assertFalse(self.run_gate("acquire", dict(b, wait="new", needs=["browser"]))["run"])
+
+
+    def test_resource_busy(self):
+        import fcntl
+        self.two_jobs()
+        a = self.resource_step(41, "A", "alpha", "simulator")
+        b = self.resource_step(43, "B", "beta", "simulator")
+        self.assertTrue(self.run_gate("acquire", a)["run"])
+        self.assertFalse(self.run_gate("acquire", b)["run"])
+        with (self.database().parent / "lock").open("ab") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            start = time.monotonic()
+            self.assertEqual(self.run_gate("release", a, ok=False)["stop"], "busy")
+            self.assertGreaterEqual(time.monotonic()-start, 7)
+        self.assertFalse(self.run_gate("acquire", b)["run"])
+        self.assertEqual(self.run_gate("release", a)["notify"][0]["wait"], "beta")
+        self.assertTrue(self.run_gate("acquire", b)["run"])
+
+
+    def test_dependency_wake(self):
+        self.worked()
+        watch = dict(ticket=self.worker["ticket"], wait="depends-one", session="local-scheduler")
+        self.assertEqual(self.run_gate("watch", watch)["state"], "waiting")
+        self.assertEqual(self.run_gate("watch", watch)["state"], "waiting")
+        self.update_first(state="closed")
+        self.assertEqual(self.run_gate("deliver", self.report)["notify"],
+                         [dict(session="local-scheduler", wait="depends-one")])
+        self.assertEqual(self.run_gate("watch", watch)["state"], "delivered")
+        self.assertEqual(self.run_gate("next", self.data)["issue"], 42)
+
+
+    def test_reviewer_target(self):
+        self.two_jobs()
+        a = dict(self.resource_step(41, "A", "first", "reviewer"), reviewer="same-terminal")
+        b = dict(self.resource_step(43, "A", "next", "reviewer"), reviewer="same-terminal")
+        rules = self.root / "AGENTS.md"
+        rules.write_text("gate-resource reviewer=left")
+        self.assertTrue(self.run_gate("acquire", a)["run"])
+        rules.write_text("gate-resource reviewer=right")
+        self.assertFalse(self.run_gate("acquire", b)["run"])
+        self.run_gate("acquire", dict(b, reviewer="replacement"), ok=False)
+        self.assertEqual(self.run_gate("release", a)["notify"][0]["wait"], "next")
+        self.assertTrue(self.run_gate("acquire", b)["run"])
+
+
+    def test_reviewer_and_unknown(self):
+        self.two_jobs()
+        reviewer = dict(self.resource_step(41, "A", "review", "reviewer"), reviewer="target")
+        self.assertTrue(self.run_gate("acquire", reviewer)["run"])
+        validation = self.resource_step(41, "B", "verify", "unknown")
+        self.assertTrue(self.run_gate("acquire", validation)["run"])
+        other = self.resource_step(43, "B", "outside", "port")
+        self.assertFalse(self.run_gate("acquire", other)["run"])
+
     def test_layout(self):
         plan = self.run_gate("show", self.batch())
         self.assertIn("2. 交付 2", plan["summary"])

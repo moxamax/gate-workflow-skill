@@ -28,7 +28,7 @@ CLI；只有這次核對仍確認沒開，才依 `$orca-cli` 指引啟動 Orca�
 開發交接完成後，依 `$orchestration` 的即時指引啟動一個 worker 擔任 Agent B：agent 是使用者
 指定的類型；worktree 是開發時核對的 issue worktree，以完整 id／絕對路徑明確指定，不以原
 session 的 `active`／`current` 推測；spec 是 SKILL.md 第 2 節的一句話 prompt。使用者指定
-既有 terminal 時，先核對它屬於該 issue worktree，依 `$orca-cli` 的即時指引在其中開新對話，
+既有 terminal 時，先依[共用測試資源](resources.md)取得 reviewer 名額，核對它屬於該 issue worktree，依 `$orca-cli` 的即時指引在其中開新對話，
 再以該 terminal 啟動。
 
 啟動回執顯示 worker 已就緒，才算派送成功；接著結束回合等 `worker_done`。回執顯示失敗或

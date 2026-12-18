@@ -110,6 +110,12 @@ npx skills list --global
 舊批次、沒選平行或有 PR 時仍依序。另開對話只點名報表，就只處理報表。
 同機共用 Git 目錄的對話都要用新版，先核清舊工作。無標記的舊單也要用工具認領和排交付名額。
 
+## 共用測試環境
+
+各單優先分開連接埠、資料庫和瀏覽器設定檔。專案可在根目錄 AGENTS.md 用
+`gate-resource simulator=ios-local` 指定共用模擬器。A 和 B 都依[共用測試資源](skills/gate-workflow/references/resources.md)
+一次排齊該步需要的資源。Orca 收到通知會重查，沒有通知能力時會說明等待原因與續作方式。
+
 ## 操作既有 issue
 
 下列指令各自獨立，請換成實際單號。範例假設目前使用 Codex，若改用 Claude Code 開發，可把「B 用 Claude」換成「B 用 Codex」。只查進度不會開工。

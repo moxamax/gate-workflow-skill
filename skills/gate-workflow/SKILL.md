@@ -113,6 +113,10 @@ Agent A 的對話／terminal 可以留在原 worktree；實作、驗證、stage 
 授權內。Gate 開發期間，主要 worktree 保持在預設 branch 且不承接本 Gate 的修改。若無法確認
 或指定正確的操作目標，在修改檔案前停止並回報。
 
+開始驗證前，A 和 B 都先讀[共用測試資源](references/resources.md)，隔離各單環境。
+使用共用資源前一次取得該步全部名額，用完釋放並通知。等待時保留原工作。
+指定既有 B 時，A 在操作該對話前也要先取得 reviewer 名額。
+
 開發者接著：
 
 1. 讀取目前 Gate 的目標與核准的測試邊界，只實作目前 Gate，不預做後續 Gate；最終整合
