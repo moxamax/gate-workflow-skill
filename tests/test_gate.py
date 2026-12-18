@@ -663,6 +663,25 @@ class GateTest(unittest.TestCase):
                                        ok=False)["stop"], "recover_only")
         self.run_gate("dispatch", self.first, ok=False)
 
+
+    def test_legacy_prose(self):
+        self.start_main()
+        draft = self.start_draft()
+        targets = dict(roles=draft["roles"], families=draft["families"])
+        request = dict(reply="start", source="env", targets=targets)
+        bodies = ["預計計畫 2026-12-18 上線", "計畫 deadbeef",
+                  "計畫 11111111-1111-4111-8111-111111111111 / v1"]
+        self.remote.write_text(json.dumps([
+            dict(number=i, title="old", body=body, state="open")
+            for i, body in enumerate(bodies, 7)]))
+        self.assertEqual(self.run_gate("preflight", dict(issues=[7, 8]))["checked"], [7, 8])
+        self.assertEqual(self.run_gate("lookup", dict(issue=7))["state"], "idle")
+        ticket = self.run_gate("enqueue", dict(request, issue=7))["ticket"]
+        self.assertTrue(self.run_gate("claim", dict(ticket=ticket, targets=targets,
+                                                    worker="one", source="env"))["begin"])
+        self.assertTrue(self.run_gate("direct", dict(request, issue=8, worker="two"))["begin"])
+        self.assertEqual(self.run_gate("lookup", dict(issue=9), ok=False)["stop"], "recover_only")
+
     def test_layout(self):
         plan = self.run_gate("show", self.batch())
         self.assertIn("2. 交付 2", plan["summary"])

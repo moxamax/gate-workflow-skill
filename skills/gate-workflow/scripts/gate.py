@@ -250,7 +250,9 @@ def content(item):
 
 def check_unmarked(item):
     body = item["body"] or ""
-    require(not re.search(r"計畫\s+[a-fA-F0-9-]{8,}", body), "recover_only")
+    # A UUID alone is suspicious even if the version or ordinal was lost.
+    marker = r"計畫\s+[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+    require(not re.search(marker, body, re.I), "recover_only")
     return body
 
 
