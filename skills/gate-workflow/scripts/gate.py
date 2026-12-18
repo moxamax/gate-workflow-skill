@@ -471,6 +471,7 @@ def deliver(db, root, repo, data):
     source = digest(text(data["source"]))
     pr = data.get("pr")
     require(method in ("single", "pr" if pr is not None else "merge"), "wrong_method")
+    require(not active_resources(db, row["token"]), "resources_in_use")
     landing_row = db.execute("SELECT * FROM landings WHERE token=? ORDER BY seq DESC LIMIT 1",
                              (row["token"],)).fetchone()
     if landing_row:
@@ -586,6 +587,8 @@ def dispatch(db, root, repo, action, data):
                 and data["ticket"] == progress(db, link, prior)["ticket"]
                 and prior["targets"] == digest(targets) and prior["worker"] != worker,
                 "cannot_resume")
+        if direct:
+            check_worker(db, link, worker)
         reply = prior["approval"]
         continuing = bool(prior["claimed"])
     elif action == "dispatch":
@@ -624,10 +627,46 @@ def dispatch(db, root, repo, action, data):
                    (repo, number, uuid.uuid4().hex, digest(targets), source, reply,
                     "claimed" if direct else "pending", direct or continuing, worker,
                     source if direct else None, prior["token"] if prior else None))
-    return progress(db, link, job(db, repo, link["issue"]), send=not direct, begin=direct)
+        if resume:
+            db.execute("UPDATE resources SET token=? WHERE token=? AND state='watching'",
+                       (job(db, repo, number)["token"], prior["token"]))
+    return progress(db, link, job(db, repo, number), send=not direct, begin=direct)
+
+
+def check_worker(db, link, worker):
+    require(not db.execute("""SELECT 1 FROM jobs WHERE repo=? AND issue=?
+            AND state='ended' AND worker=?""", (link["repo"], link["issue"], worker)).fetchone(),
+            "wrong_worker")
+
+
+def active_resources(db, token):
+    return [r["wait"] for r in db.execute("""SELECT wait FROM resources
+            WHERE token=? AND state IN ('held','waiting') ORDER BY wait""", (token,))]
+
+
+def retire(db, root, repo, row, check):
+    token = row["token"]
+    require(row["state"] != "waiting_pr" and check and check["exited"] is True
+            and check["waits"] == active_resources(db, token) and text(check["remote"])
+            and main_version(root, repo)[1] == check["main"], "check_original")
+    require(not db.execute("""SELECT 1 FROM landings WHERE token=?
+            AND state NOT IN ('waiting','stale')""", (token,)).fetchone(), "check_delivery")
+    before = {r["wait"] for r in eligible(db)}
+    db.execute("""UPDATE resources SET state='released'
+               WHERE token=? AND state IN ('held','waiting')""", (token,))
+    notify = [dict(session=r["session"], wait=r["wait"])
+              for r in eligible(db) if r["wait"] not in before]
+    front = db.execute("SELECT token FROM landings WHERE state='waiting' ORDER BY seq LIMIT 1").fetchone()
+    db.execute("UPDATE landings SET state='stale' WHERE token=? AND state='waiting'", (token,))
+    if front and front["token"] == token and not delivery_owner(db):
+        following = db.execute("SELECT session,wait FROM landings WHERE state='waiting' ORDER BY seq LIMIT 1").fetchone()
+        if following:
+            notify.append(dict(following))
+    return notify
 
 
 def receive(db, root, repo, action, data):
+    check = data.pop("check", None) if action == "receipt" and data.get("state") == "ended_unavailable" else None
     extra = "state" if action == "receipt" else "targets"
     require(set(data) == {"worker", "source", "ticket", extra}, "receipt_fields")
     ticket = data["ticket"]
@@ -635,6 +674,7 @@ def receive(db, root, repo, action, data):
     row = job(db, repo, link["issue"])
     require(row and ticket == progress(db, link, row)["ticket"], "wrong_attempt")
     worker = digest(text(data["worker"]))
+    check_worker(db, link, worker)
     require(row["worker"] in (None, worker) and row["state"] not in ("ended", "delivered"), "wrong_worker")
     source = digest(text(data["source"]))
     if action == "receipt":
@@ -646,9 +686,10 @@ def receive(db, root, repo, action, data):
         elif row["state"] in ("claimed", "waiting_pr"):
             return progress(db, link, row)
         with db:
+            notify = retire(db, root, repo, row, check) if state == "ended" and row["claimed"] else []
             db.execute("UPDATE jobs SET state=?, worker=?, receipt=? WHERE token=?",
                        (state, worker, source, row["token"]))
-        return progress(db, link, job(db, repo, link["issue"]))
+        return dict(progress(db, link, job(db, repo, link["issue"])), notify=notify)
     require(row["targets"] == digest(target_types(data)), "wrong_agents")
     if row["state"] in ("claimed", "waiting_pr"):
         return progress(db, link, row)
@@ -1056,20 +1097,22 @@ def resource(db, root, repo, action, data):
     ticket = data["ticket"]
     link = binding(db, repo, ticket["issue"])
     row = job(db, repo, link["issue"])
+    if action == "watch" and step:
+        require(row and step["token"] == row["token"], "wrong_attempt")
+        return dict(state="delivered" if row["state"] == "delivered" else "waiting")
     require(row and ticket == progress(db, link, row)["ticket"], "wrong_attempt")
     if action == "watch":
         require(set(data) == {"ticket", "session", "wait"}, "watch_fields")
         if row["state"] == "delivered":
             return dict(state="delivered")
-        if not step:
-            with db:
-                db.execute("""INSERT INTO resources(wait,token,session,request,state)
-                           VALUES (?,?,?,?,'watching')""", (wait, row["token"], session, request))
+        with db:
+            db.execute("""INSERT INTO resources(wait,token,session,request,state)
+                       VALUES (?,?,?,?,'watching')""", (wait, row["token"], session, request))
         return dict(state="waiting")
     require(row["state"] == "claimed", "wrong_attempt")
     require(data["role"] in ("A", "B"), "invalid_role")
     if action == "release":
-        require(step and step["state"] in ("held", "released"), "not_held")
+        require(step and step["state"] in ("held", "waiting", "released"), "not_held")
         if step["state"] == "released":
             return dict(state="released", notify=[])
         with db:
@@ -1081,6 +1124,7 @@ def resource(db, root, repo, action, data):
     if step and step["state"] != "waiting":
         return dict(state=step["state"], run=False)
     resources = resource_keys(root, data["needs"])
+    require("reviewer" not in data["needs"] or data["needs"] == ["reviewer"], "separate_reviewer")
     if "reviewer" in data:
         require("reviewer" in data["needs"], "missing_reviewer")
         resources.append(["reviewer", "target:" + digest(text(data["reviewer"]))])

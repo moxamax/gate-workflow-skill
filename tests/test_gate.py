@@ -424,6 +424,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.run_gate("step", dict(plan=data["plan"]))["issue"], 41)
 
     def test_receipts(self):
+        self.start_main()
         data = self.prepared()
         ticket = self.run_gate("dispatch", data)["ticket"]
         proof = dict(ticket=ticket, worker="worker-1", source="orca-receipt-1")
@@ -435,6 +436,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.run_gate("receipt", ready)["state"], "claimed")
         self.run_gate("receipt", dict(ready, source=""), ok=False)
         self.assertEqual(self.run_gate("receipt", dict(proof, source="status-2",
+                                                      check=self.exit_check(),
                                                       state="ended_unavailable"))["state"], "ended")
         self.run_gate("receipt", ready, ok=False)
         self.assertFalse(self.run_gate("dispatch", data)["send"])
@@ -457,6 +459,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(len(self.posts()), 1)
 
     def test_resume(self):
+        self.start_main()
         data = self.prepared()
         first = self.run_gate("dispatch", data)["ticket"]
         resume = dict(ticket=first, targets=self.targets, source="runtime-check")
@@ -468,7 +471,8 @@ class GateTest(unittest.TestCase):
         self.run_gate("resume", resume, ok=False)
         self.run_gate("claim", dict(resume, worker="one"))
         self.change(body=data["plan"]["issues"][0]["body"].replace("G1", "PASS G1"))
-        self.run_gate("receipt", dict(proof, state="ended_unavailable", source="end-1"))
+        self.run_gate("receipt", dict(proof, state="ended_unavailable", source="end-1",
+                                      check=self.exit_check()))
         followup = self.run_gate("resume", resume)
         self.assertTrue(followup["send"])
         self.assertNotEqual(followup["ticket"]["attempt"], first["attempt"])
@@ -1053,6 +1057,71 @@ else:
         self.assertTrue(result["run"])
         self.assertEqual(result["align"], new)
         self.assertEqual(self.git("rev-parse", "HEAD"), self.base_sha)
+
+
+    def exit_check(self):
+        return dict(exited=True, waits=[], main=self.base_sha, remote="verified")
+
+    def test_lost_holder(self):
+        self.two_jobs()
+        old = self.resource_step(41, "B", "old", "simulator")
+        other = self.resource_step(43, "A", "other", "simulator")
+        self.assertTrue(self.run_gate("acquire", old)["run"])
+        self.assertFalse(self.run_gate("acquire", other)["run"])
+        end = dict(ticket=old["ticket"], worker="41", state="ended_unavailable", source="exit")
+        self.run_gate("receipt", end, ok=False)
+        check = dict(exited=True, waits=["old"], main=self.base_sha, remote="verified")
+        for wrong in [dict(exited=False), dict(waits=[]), dict(main="a"*40), dict(remote="")]:
+            self.run_gate("receipt", dict(end, check=dict(check, **wrong)), ok=False)
+            self.assertFalse(self.run_gate("acquire", other)["run"])
+        result = self.run_gate("receipt", dict(end, check=check))
+        self.assertEqual(result["notify"], [dict(wait="other", session=other["session"])])
+        self.assertTrue(self.run_gate("acquire", other)["run"])
+        resume = dict(ticket=old["ticket"], targets=self.targets, source="again", worker="new")
+        self.assertTrue(self.run_gate("resume", resume)["begin"])
+        self.run_gate("receipt", dict(end, check=check), ok=False)
+        self.run_gate("release", old, ok=False)
+        fresh = self.resource_step(41, "B", "fresh", "simulator")
+        self.assertFalse(self.run_gate("acquire", fresh)["run"])
+        self.run_gate("release", other)
+        self.assertTrue(self.run_gate("acquire", fresh)["run"])
+
+
+    def test_withdraw_wait(self):
+        self.two_jobs()
+        owner = self.resource_step(41, "A", "first", "simulator")
+        waiting = self.resource_step(43, "B", "second", "simulator", "database")
+        next_step = self.resource_step(41, "B", "third", "database")
+        self.assertTrue(self.run_gate("acquire", owner)["run"])
+        self.assertFalse(self.run_gate("acquire", waiting)["run"])
+        self.assertFalse(self.run_gate("acquire", next_step)["run"])
+        self.assertEqual(self.run_gate("release", waiting)["notify"][0]["wait"], "third")
+        self.assertFalse(self.run_gate("acquire", waiting)["run"])
+        self.assertTrue(self.run_gate("acquire", next_step)["run"])
+        mixed = self.resource_step(43, "A", "mixed", "reviewer", "browser")
+        self.run_gate("acquire", mixed, ok=False)
+
+    def test_resumed_watch(self):
+        self.two_jobs()
+        ticket = self.run_gate("lookup", dict(issue=41))["ticket"]
+        watch = dict(ticket=ticket, session="waiting", wait="watch")
+        self.run_gate("watch", watch)
+        end = dict(ticket=ticket, worker="41", state="ended_unavailable", source="exit")
+        self.run_gate("receipt", dict(end, check=self.exit_check()))
+        payload = dict(ticket=ticket, targets=self.targets, source="again")
+        new = self.run_gate("resume", payload)["ticket"]
+        self.run_gate("claim", dict(payload, ticket=new, worker="41"), ok=False)
+        self.run_gate("claim", dict(payload, ticket=new, worker="new"))
+        self.update_first(state="closed")
+        merge = self.commit("new")
+        (self.base/"tip").write_text(merge)
+        report = dict(ticket=new, worker="new", head=merge, merge=merge, source="close", result="closed")
+        step = self.resource_step(41, "A", "held", "browser")
+        self.run_gate("acquire", step)
+        self.run_gate("deliver", report, ok=False)
+        self.run_gate("release", step)
+        self.assertEqual(self.run_gate("deliver", report)["notify"][0]["wait"], "watch")
+        self.assertEqual(self.run_gate("watch", watch)["state"], "delivered")
 
     def test_layout(self):
         plan = self.run_gate("show", self.batch())

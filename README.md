@@ -118,6 +118,9 @@ npx skills list --global
 `gate-resource simulator=ios-local` 指定共用模擬器。A 和 B 都依[共用測試資源](skills/gate-workflow/references/resources.md)
 一次排齊該步需要的資源。Orca 收到通知會重查，沒有通知能力時會說明等待原因與續作方式。
 
+工作者失聯不會自動讓位。先核實原工作不能續用、子程序已退出、資源與版本及遠端操作都已查清，
+再依原授權續作。各對話只回報自己的交付、進度、等待原因和待決定事項。
+
 ## 操作既有 issue
 
 下列指令各自獨立，請換成實際單號。範例假設目前使用 Codex，若改用 Claude Code 開發，可把「B 用 Claude」換成「B 用 Codex」。只查進度不會開工。

@@ -69,7 +69,7 @@ Agent A 同時是協調者（管理 issue 狀態與接力）與開發者（只�
 收到 queue.md 派送句的 issue session 直接擔任 A；環境開不了新 session 時依 queue.md 退路。
 
 派送前先核對派送紀錄、issue 的 A 紀錄和可用環境。已有 A 在途時不接手、不新派，回報原工作位置，
-只有使用者要求轉達決定時才依 queue 送回原 session。矛盾或狀態不明先停。
+只有使用者要求轉達決定時才依 queue 送回原 session。矛盾或狀態不明先停。失聯依 confirm.md「持有者失聯」核查，不能搶占。
 每張都先讀 [references/confirm.md](references/confirm.md)
 「開始與接手」。另下指令與 B 指定另記。受派者核對票據並登記接手後才能寫留言或修改。
 無標記舊單也要用工具認領、排交付名額與登記交付。缺工具即停止。升級前的在途工作未核清，禁止並行。
