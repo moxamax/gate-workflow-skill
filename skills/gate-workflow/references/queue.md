@@ -6,7 +6,7 @@
 
 收到指令的 session 是**排程者**：排順序、開 issue session、收結果，並轉達使用者的決定。
 每張 issue 由一個與排程者同類型、從空白對話開始的 **issue session** 擔任該 issue 的 Agent A，
-依 SKILL.md 第 2 到 5 節做到收尾完成或停止條件。一個 issue session 只做一張 issue；issue 的
+依 SKILL.md「開始或續作 Gate」「按角色與階段讀取」「交付與結案」做到收尾完成或停止條件。一個 issue session 只做一張 issue；issue 的
 內文、diff、開發與驗收都留在 issue session。排程者只讀 repo 的 agent instructions、各張
 issue 是否存在與開啟、計畫標記、留言中的 A／B 與交付紀錄、執行環境、必要的確認資料、
 工具回執及各張的回報。規劃者保留原情境，不轉交探索聊天。
@@ -67,7 +67,7 @@ next 回 wait 且 reason 為 delivery_in_progress，或派送、接手回同名�
 
    A 以票據接手，未接手不能開始。
    有直接前置時，ticket.requires 只含各前置序號、同 repo 的實際單號與合併結果完整 SHA。
-   A 僅按定位讀必要前置條件和成果。交 B 依主檔第 2 節第 5 步，不夾帶對前置的判斷。
+   A 僅按定位讀必要前置條件和成果。交 B 依[開發流程](development.md)「交接」第 5 步，不夾帶對前置的判斷。
 2. 平行批次先按上節派完就緒單。等它回報。這段期間排程者結束回合，由環境的通知叫醒。
 3. issue session 在 Orca 以 `worker_done` 回報後停止。回報只含：issue 編號、結果（`已結案`、`已交付待合併` 或 `停止`）、最終受驗
    SHA、合併結果 SHA、issue 狀態、未勾選的人工確認項目，以及停止原因與需要使用者決定的事
@@ -85,7 +85,7 @@ next 回 wait 且 reason 為 delivery_in_progress，或派送、接手回同名�
 
 出現下列任一情況，依序批次停在這一張，其後的 issue 保持未開始：
 
-- issue session 回報 `停止`：SKILL.md、rework.md 與 delivery.md 的任一停止條件，例如反駁、返工熔斷、
+- issue session 回報 `停止`：SKILL.md、development.md、results.md、rework.md 與 delivery.md 的任一停止條件，例如反駁、返工熔斷、
   驗收受阻、Agent B 無法取得、合併衝突、合併後驗證或 push 失敗。
 - 回報 `已交付待合併`（PR 交付）：下一張會從還沒有這張成果的預設 branch 開始。
 - issue session 沒有回報就結束，或狀態無法確認：同一張 issue 只能有一個 Agent A，確認原

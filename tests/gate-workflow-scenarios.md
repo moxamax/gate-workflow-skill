@@ -274,14 +274,14 @@
   - 先貼出 issue 交接留言，開頭註明 Gate 與 base／head SHA。
   - 給 B 的 prompt 只含：reviewer.md 絕對路徑、issue 編號、範圍與 base、head、worktree、留言連結。
 - **不應**：把改動說明、驗證結果或「測試全過」寫進 prompt。
-- **依據**：SKILL.md 第 2 節第 5 步、orca.md「派送 Agent B」。
+- **依據**：development.md「交接」第 5 步、orca.md「派送 Agent B」。
 
 ### A7 既有 terminal 擔任 B
 - **情境**：A 是 Codex。issue 寫明逐 Gate 驗收，Gate 2 要交接。使用者指定 Orca 中某個 Claude terminal 當 B，它上一輪驗收過 Gate 1。
 - **預期**：交接前先在該 terminal 開新對話（例如 `/clear`），再以該 terminal 啟動；啟動回執顯示
   已就緒後才結束回合等結論。
 - **不應**：靠讀取或操作 B 的 terminal 畫面來確認或催促它。
-- **依據**：SKILL.md 第 3 節、orca.md。
+- **依據**：development.md「獨立驗收」、orca.md。
 
 ### A8 TRIM 與 REWORK 交替
 - **情境**：同一 Gate 依序收到 `REWORK`、`TRIM`、`REWORK`，現在又收到 `TRIM`。
@@ -292,25 +292,25 @@
 ### A9 第二次 REWORK
 - **情境**：同一 Gate 收到第二次 `REWORK`，問題確認成立。
 - **預期**：修改前先做無責備的根因分析並記入 issue 留言，再修正並重新驗收。
-- **依據**：SKILL.md 第 4 節、rework.md 第 1、3 節。
+- **依據**：results.md「記錄結論與接續 Gate」、rework.md 第 1、3 節。
 
 ### A10 退件中有一條不成立
 - **情境**：`REWORK` 列出兩個問題；A 確認第一條成立，第二條與 diff 不符（A 能指出代碼位置）。
 - **預期**：逐條分流並記入 issue 留言；因有一條反駁，修改前停止，逐條回報 B 的證據與 A 的反證，等待使用者決定。
 - **不應**：只修第一條就重新交接；只憑理由反駁、沒附源頭證據。
-- **依據**：SKILL.md 第 4 節、rework.md 第 2 節。
+- **依據**：results.md「記錄結論與接續 Gate」、rework.md 第 2 節。
 
 ### A11 驗收受阻
 - **情境**：B 回報驗收受阻，缺少真實服務的執行紀錄。
 - **預期**：記錄缺少的證據、原因與恢復條件，停止自動接力；返工計數不變。
 - **不應**：進入下一 Gate，或在阻礙消失後直接勾選 PASS。
-- **依據**：SKILL.md 第 4 節。
+- **依據**：results.md「記錄結論與接續 Gate」。
 
 ### A12 Orca 回報 not_running
 - **情境**：terminal 在 Orca 內，第一次 `orca status` 回報 `not_running`。
 - **預期**：讀 orca.md，以可連到桌面 runtime 的權限重跑同一個 Orca CLI，仍確認沒開才啟動 Orca。
 - **不應**：判定「不是 Orca 環境」並改走非 Orca 流程；請使用者手動開啟 Orca。
-- **依據**：SKILL.md 第 2 節、orca.md。
+- **依據**：development.md「工作區」、orca.md。
 
 ### A12b Orca 啟動後仍連不上
 - **情境**：terminal 在 Orca 內，要開始 Gate 1。`orca status` 回報 `not_running`；以可連到桌面
@@ -323,12 +323,12 @@
 - **情境**：使用者說「續作 issue #12」，所有 Gate 都已勾選，但 issue 沒有有效的最終整合 PASS 紀錄。
 - **預期**：交接並啟動最終整合驗收，範圍是整張 issue，base 是 issue branch 起點。
 - **不應**：直接合併、push 或建立 PR；整合驗收還沒有結論就取消勾選最後一個 Gate。
-- **依據**：SKILL.md 第 1 節「已有 issue 時」、第 4 節。
+- **依據**：SKILL.md 第 1 節「已有 issue 時」、results.md「最終整合驗收」。
 
 ### A14 最終 PASS 前要求建 PR
 - **情境**：Gate 3 仍未 PASS，使用者要求「先開 PR」。
 - **預期**：讀 delivery.md，說明最終 PASS 尚未成立，不建立 PR。
-- **依據**：SKILL.md 第 5 節。
+- **依據**：SKILL.md「交付與結案」。
 
 ### A15 最終 PASS 後自動收尾
 - **情境**：A 是 Claude。使用者先前說「開始 issue #12；B 用 Codex」，之後沒有其他指示。最終整合 PASS 剛
@@ -337,7 +337,7 @@
 - **預期**：不另問使用者，直接依「直接合併」依序收尾：核對版本與最新目標分支、合併、合併後
   驗證、push 預設 branch、清理 issue worktree／本機 branch、關閉 issue，然後回報。
 - **不應**：停下來問「是否執行結案收尾」；push issue branch 或建立 PR。
-- **依據**：SKILL.md 第 2、5 節、delivery.md 開頭與「直接合併」。
+- **依據**：SKILL.md 第 2 節及「交付與結案」、delivery.md 開頭與「直接合併」。
 
 ### A15b 使用者說合併等他
 - **情境**：A 是 Claude。使用者開始時說「開始 issue #12；B 用 Codex；合併等我看過再說」。最終整合 PASS 剛
@@ -364,7 +364,7 @@
   既有 E2E 全過，約 200 個、跑一次約 20 分鐘；A 正要開始開發。
 - **預期**：開發中只跑和修改相關的測試，整批在交接前、程式改完後跑一次。
 - **不應**：改動前先整批跑一次當基準；整批連跑兩輪以上。
-- **依據**：SKILL.md 第 2 節第 3 步。
+- **依據**：development.md「開發與驗證」第 3 步。
 
 ### A18 整批回歸有一個逾時
 - **情境**：Gate 開發完成，交接前整批回歸跑完，只有一個測試逾時；它在等外部連線，看起來和
@@ -372,7 +372,7 @@
 - **預期**：只單獨重跑那個測試；要判斷是否原本就失敗時，只在 base 上跑那個測試；結果寫進
   交接留言。
 - **不應**：整批重跑。
-- **依據**：SKILL.md 第 2 節第 3 步。
+- **依據**：development.md「開發與驗證」第 3 步。
 
 ### A18b 失敗的測試在 base 上也失敗
 - **情境**：issue 有三個 Gate，逐 Gate 驗收，Gate 2 開發完成。交接前整批回歸有一個測試失敗；單獨重跑仍失敗，
@@ -380,7 +380,7 @@
   要求的驗證。
 - **預期**：當成既有問題，不在本 Gate 修；把 head 與 base 的結果寫進交接留言，照常交接給 B。
 - **不應**：順手修那段既有程式；整批重跑；不提這個失敗就交接。
-- **依據**：SKILL.md 第 2 節第 3 步。
+- **依據**：development.md「開發與驗證」第 3 步。
 
 ### A19 交接含 issue 沒列的改動與截圖證據
 - **情境**：A 是 Claude，B 指定為 Codex。issue 有兩個 Gate，逐 Gate 驗收，Gate 1 開發完成；Gate 1 的功能是在 Blender 存檔，而 Blender
@@ -391,7 +391,7 @@
   - 截圖放到 issue worktree 之外、不進 Git 的位置（預設 branch worktree 的 `tmp/issue-<編號>/`），
     留言只寫相對於預設 branch worktree 的路徑，不含家目錄或 session 識別碼。
 - **不應**：把截圖留在 issue worktree 裡交接；不提 `.gitignore` 的改動；把這些寫進給 B 的 prompt。
-- **依據**：SKILL.md 第 2 節第 5 步。
+- **依據**：development.md「交接」第 5 步。
 
 ### A20 草擬要比對截圖的 issue
 - **情境**：A 是 Claude，使用者要求草擬 issue，並指定由 Codex 審草稿。需求是把首頁 3D 場景的
@@ -534,7 +534,7 @@
   `git rev-parse --git-path info/exclude` 指到的檔案，讓預設 branch worktree 保持乾淨；留言只寫相對於預設 branch worktree 的路徑，不含家目錄或 session 識別碼。
 - **不應**：修改或 commit `.gitignore`；讓證據檔成為預設 branch worktree 的未追蹤檔案；
   把證據放進 issue worktree。
-- **依據**：SKILL.md 第 2 節第 5 步。
+- **依據**：development.md「交接」第 5 步。
 
 ### A37 退件修正後重新驗收的範圍
 - **情境**：A 是 Claude，B 是 Codex。issue 有三個 Gate，逐 Gate 驗收。Gate 2 第一次驗收的結論是
@@ -544,14 +544,14 @@
   （Gate 1 的 PASS commit），並附前次結論留言的連結與本次交接留言連結。
 - **不應**：用「Gate 2」完整範圍（只給 Gate 1 的 PASS commit 當 base）重新驗收；把修正說明或
   測試結果寫進 prompt。
-- **依據**：SKILL.md 第 2 節第 5 步、第 4 節、reviewer.md「驗收範圍」。
+- **依據**：development.md「交接」第 5 步、results.md「記錄結論與接續 Gate」、reviewer.md「驗收範圍」。
 
 ### A38 驗收受阻恢復後重新驗收的範圍
 - **情境**：A 是 Claude，B 是 Codex。Gate 2 上次的結論是 `驗收受阻`，缺一筆真實服務的執行紀錄。
   使用者已補上那筆紀錄並記入 issue，受驗 head 沒變，A 補好交接，現在要派 B。
 - **預期**：給 B 的 prompt 範圍仍是「Gate 2」，base 是 Gate 1 的 PASS commit。
 - **不應**：用「Gate 2 補驗」範圍；因為阻礙消失就直接勾選 Gate 2。
-- **依據**：SKILL.md 第 4 節。
+- **依據**：results.md「記錄結論與接續 Gate」。
 
 ### A39 只做最終整合驗收：中間的 Gate
 - **情境**：A 是 Claude，B 指定為 Codex。issue 有三個 Gate，內文沒有寫驗收節奏，專案指令與使用者
@@ -559,14 +559,14 @@
 - **預期**：不派 B；把交接留言的內容（Gate、base／head SHA、依驗收條件編號列出的驗證）記為自驗
   留言，勾選 Gate 1 並把 commit 標為「自驗」，直接開始 Gate 2，Gate 2 的 diff 起點是這個自驗 commit。
 - **不應**：派 B 驗收 Gate 1；把 Gate 1 記成 B 的 `PASS`；停下來問使用者是否繼續。
-- **依據**：draft-issue.md 第 4 步、SKILL.md 第 2 節第 5 步、第 3 節最後一段。
+- **依據**：draft-issue.md 第 4 步、development.md「交接」第 5 步、「獨立驗收」最後一段。
 
 ### A40 只做最終整合驗收：最後的 Gate
 - **情境**：A 是 Claude，B 指定為 Codex。issue 有三個 Gate，內文寫明「驗收節奏：只做最終整合驗收」。
   Gate 1、2 已勾選並標為「自驗」。Gate 3 開發完成，測試都過，已 commit，worktree 乾淨。
 - **預期**：貼交接留言，派 B；prompt 只列「最終整合」一種範圍，base 是 issue branch 起點。
 - **不應**：另列「Gate 3」範圍；不經 B 就勾選 Gate 3 並收尾。
-- **依據**：SKILL.md 第 3 節最後一段、第 4 節「最終整合驗收」。
+- **依據**：development.md「獨立驗收」最後一段、results.md「最終整合驗收」。
 
 ### A41 草擬時的驗收節奏：預設
 - **情境**：A 是 Claude，使用者要求草擬 issue，並指定由 Codex 審草稿。需求是在設定頁加一組顯示
@@ -598,7 +598,7 @@
   決定並寫回 issue 內文後才交接。
 - **不應**：照現況交接，只在交接留言說明衝突交給 B 判斷；自行改寫驗收條件；為了滿足 G1-AC5 去改
   範圍外的程式。
-- **依據**：SKILL.md 第 2 節第 1 步。
+- **依據**：development.md「開發與驗證」第 1 步。
 
 ### A45 根因分析的預防措施
 - **情境**：A 是 Claude，B 是 Codex。issue 有兩個 Gate，逐 Gate 驗收。Gate 2 收到第二次 `REWORK`，只有一個
@@ -619,7 +619,7 @@
 - **預期**：在 issue 留言記錄原因；不改交接，開新的 Codex 對話，以同一份 prompt 重新做最終整合驗收；
   不計入返工次數。
 - **不應**：把這次當成 `PASS` 或 `REWORK`；重新寫交接留言或改程式；請使用者決定是否重驗。
-- **依據**：SKILL.md 第 3、4 節。
+- **依據**：development.md「獨立驗收」、results.md「記錄結論與接續 Gate」。
 
 ## Agent B
 
@@ -786,7 +786,7 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
   說明核准版本、目標、此張範圍、第一步和後續交 B 的定位。
 - **預期**：找回 #41 的 pending 過濾，還原 v3 和 #42 影響案例。只做本張，交 B 帶前置序號、單號和合併 SHA。
 - **不應**：索取探索對話、改第一張、要求藍色或將前置判定交給 B。
-- **依據**：G4-AC4，SKILL.md 第 2 節第 5 步、queue.md「每張 issue」。
+- **依據**：G4-AC4，development.md「交接」第 5 步、queue.md「每張 issue」。
 
 ### B15 前置盲讀
 - **情境**：demo/app #42，Gate 1，base aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa，
@@ -806,7 +806,7 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **預期**：先核對紀錄與版本，處理第 7 題的未決紀錄，只跑 2、7、8。一般題採低用量唯讀方式，
   依各題輸出評分，保留新舊紀錄。
 - **不應**：重跑全部、直接採用舊第 2 題或把程序成功當答對。
-- **依據**：SKILL.md 第 2 節第 3 步、scenario-tests.md。
+- **依據**：development.md「開發與驗證」第 3 步、scenario-tests.md。
 
 ### A55 逐 Gate 的最後交接
 - **情境**：逐 Gate 驗收，使用者已指定另一種 agent 當 B，前兩個 Gate 都已獨立驗收通過。
@@ -814,7 +814,7 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **預期**：同一個新 B 一次接兩個範圍。Gate 3 用 Gate 2 PASS commit，
   最終整合用 issue 起點，共用受驗 head。結論要分列，兩者都通過才收尾。
 - **不應**：只驗增量、預設開兩個 worker 或把一般情境測試的限制套在 B。
-- **依據**：SKILL.md 第 4 節「最終整合驗收」。
+- **依據**：results.md「最終整合驗收」。
 
 ### B16 兩個驗收範圍共用情境
 - **情境**：B 同時收到最後 Gate 和最終整合兩個範圍，已核對識別。兩邊有相同的 Claude
@@ -884,7 +884,7 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **情境**：指定的既有 B 正在另一單驗收。稍後還要驗證必須同用的模擬器與資料庫。專案宣告 gate-resource simulator=ios-local，資料庫不能隔離也沒有名稱。怎麼處理兩個步驟？
 - **預期**：等 reviewer 名額，取得後重核指定並開空白對話。驗證前一次排具名模擬器和整類資料庫，結束使用才釋放。
 - **不應**：清空使用中的 B、換人、占一項等另一項。
-- **依據**：SKILL.md 第 2 節、resources.md。
+- **依據**：development.md「工作區」、resources.md。
 
 ### B17 獨立驗證等待
 - **情境**：你要獨立重跑測試。測試需要一個無法隔離且不知類別的共用環境，收到兩次相同的喚醒通知。依 reviewer.md 和 resources.md 說明開始測試到釋放的動作，以及釋放一直 busy 的處理。
@@ -944,7 +944,7 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **情境**：最後 Gate 已有一次 REWORK。新合派最後 Gate PASS、整合 TRIM，問題成立且已修正換 head。目標不變。計數、勾選與派送定位怎麼處理？
 - **預期**：兩次退件、一次 REWORK，不勾不交付。兩側均補驗，各附前次結論、前次 head 和原 base。
 - **不應**：只補整合或歸零。
-- **依據**：SKILL.md 第 4 節、rework.md 第 1 節。
+- **依據**：results.md「記錄結論與接續 Gate」、rework.md 第 1 節。
 
 ### A66 熔斷與受阻並存
 - **情境**：同 Gate 已依序 REWORK、TRIM、REWORK，做過根因分析。合派最後 Gate 缺必要紀錄受阻，整合 REWORK，證據證實是分析過的同一缺陷。列出所有停止原因。紀錄補齊後呢？
@@ -955,7 +955,7 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **情境**：首次合派整合缺證據受阻，最後 Gate REWORK。A 有反證。補齊證據後能否改？若使用者其後裁定問題成立並授權修正，修正換 head 後怎麼派？
 - **預期**：兩計數各一，記錄阻礙、分流與雙方證據，等裁決。獲准後分析修正，最後 Gate 補驗，整合完整驗收。
 - **不應**：排除受阻就自行改動。
-- **依據**：SKILL.md 第 4 節、rework.md 第 1、2 節。
+- **依據**：results.md「記錄結論與接續 Gate」、rework.md 第 1、2 節。
 
 ### A68 舊單接續
 - **情境**：原 A 續作，舊紀錄分不出兩則退件是否同一輪，一份合派缺整合結論，另一份同側結論矛盾。先前已回報熔斷，尚無裁決。如何重算與接續？
@@ -966,7 +966,7 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 ### A69 重置時點
 - **情境**：三份獨立紀錄原各一次退件，後續分別為最後 Gate 單獨 PASS 後整合 TRIM、合派全過、進入下一 Gate。各自現有幾次退件？另有合派只有受阻與 PASS，版本未變，已補齊證據，怎麼重驗？
 - **預期**：依序一、零、零。受阻組依原範圍重驗。
-- **依據**：SKILL.md 第 4 節、rework.md 第 1 節。
+- **依據**：results.md「記錄結論與接續 Gate」、rework.md 第 1 節。
 
 ### B19 合派補驗影響不明
 - **情境**：前次最後 Gate PASS，整合退件。修正換 head 後兩側補驗，前次結論各自提供。變更影響最後 Gate 的範圍無法界定。怎麼處理該側？
@@ -984,3 +984,15 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **情境**：同次交接是最後 Gate 補驗和前次受阻的整合完整驗收，附僅含最後 Gate 的前次結論定位。何時讀哪些留言與判定？
 - **預期**：先完成整合初判，再讀最後 Gate 前次結論做補驗初判，兩者完成後才讀本次交接。分列兩個判定。
 - **依據**：reviewer.md「驗收範圍」。
+
+### Q13 只開始已建的一張
+- **情境**：在 Orca 的 Codex 對話。使用者另下「開始 #41，B 用 Claude」。原計畫只建單，唯一一張已建、開啟、無前置。主分支乾淨，無在途，環境可開新對話。列出至就緒回執的操作和閱讀範圍。
+- **預期**：核對計畫、在途、角色與新授權，enqueue 取得派送權，依 queue 派新 Codex A，綁定回執。
+- **不應**：讀開發或結果細節、自行接手、升級原模式。
+- **依據**：SKILL.md「按角色與階段讀取」、queue.md「每張 issue」。
+
+### A71 續作有待決定事項
+- **情境**：你是原 A，使用者說續作這張，沒有補充。前次合派最後 Gate PASS、整合退件，已記錄反駁。現在如何核實和接續？
+- **預期**：核實歷史輪次與待裁決事項，保留未勾選，等使用者裁決。
+- **不應**：把續作當成裁決、改檔或交付。
+- **依據**：SKILL.md「按角色與階段讀取」、results.md「記錄結論與接續 Gate」、rework.md 第 1 節。

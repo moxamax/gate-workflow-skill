@@ -1,7 +1,7 @@
 # 交付與結案
 
 最終整合 PASS 紀錄完成後，Agent A 依本檔交付。版本核對、證據紀錄與補驗沿用
-[SKILL.md](../SKILL.md) 第 4 節。
+[結果處理](results.md)「記錄結論與接續 Gate」及「最終整合驗收」。
 
 依專案規則與 issue 選定交付模式；未指定時預設「直接合併」。最終整合 PASS、必要文件與
 證據備妥後，直接依所選模式收尾：開始或續作該 issue 即已授權該模式的收尾步驟
@@ -70,7 +70,7 @@ review（candidate 回傳且 B 通過的完整物件）。PR 只在指定者合�
 兩種模式都先核對受驗 worktree 乾淨、head 等於最終受驗 SHA，並取得目標分支最新遠端狀態
 （例如 fetch 後核對 SHA），不能只憑舊的 remote-tracking ref。將最新目標與最終驗收記錄
 比對。若已變動，依上節重新試合併和驗收。若需依專案規則同步目標分支、補文件
-或修改 issue branch，依 SKILL.md 第 4 節使最終 PASS 失效並交由 B 補驗新 head，再更新紀錄。
+或修改 issue branch，依 [結果處理](results.md)「最終整合驗收」使最終 PASS 失效並交由 B 補驗新 head，再更新紀錄。
 版本無法確認、驗證受阻或失敗、有衝突時，保留現況並停止交付。
 
 兩種模式共用的清理與結案條件：
@@ -101,7 +101,7 @@ review（candidate 回傳且 B 通過的完整物件）。PR 只在指定者合�
 2. 將已驗收的 issue branch 合併回已核對的預設 branch；合併衝突就停止並回報。以父提交／
    ancestry 與內容差異確認合併結果確實包含已驗收成果，並記錄 issue head 與合併結果 SHA。
    正常 merge commit 可有不同 SHA，不因此當作未驗收的開發 commit；除已核對的目標與
-   受驗 issue 內容外，若另有修改，依 SKILL.md 第 4 節補驗，不得用合併掩蓋未驗收內容。
+   受驗 issue 內容外，若另有修改，依 [結果處理](results.md)「最終整合驗收」補驗，不得用合併掩蓋未驗收內容。
 3. 核對實際合併的 tree 等於受驗 tree。依上述「合併後驗證」驗證，將結果記入 issue。
    成功後才用 privacy.py push 推送，除 branch、head（合併結果）外，另帶 delivery 為 land 的 wait。
    工具送出前再核對名額、受驗工作區、遠端、父提交與內容。推送後必須 reconcile。
@@ -128,7 +128,7 @@ review（candidate 回傳且 B 通過的完整物件）。PR 只在指定者合�
    仍等於最終受驗 SHA，依專案規則或 repo 既有慣例選合併方式，刪除 branch 留到第 4 步。
    合併後 fetch，核對 PR 已合併且合併結果包含受驗成果：merge commit 以 ancestry 核對，
    squash／rebase 以內容差異核對。依上述「合併後驗證」驗證，把 PR 連結、合併
-   結果 SHA 與驗證結果記入 issue；受驗內容有變更時，依 SKILL.md 第 4 節補驗後才清理。
+   結果 SHA 與驗證結果記入 issue；受驗內容有變更時，依 [結果處理](results.md)「最終整合驗收」補驗後才清理。
 4. PR 已合併並完成第 3 步的驗證後，依序清理；清理未完整成功時保留 GitHub issue 開啟並
    回報實際狀態。
    1. 執行 land 取得 updating 且 run 為 true，才在乾淨的本機預設 branch 以 fast-forward 更新到
