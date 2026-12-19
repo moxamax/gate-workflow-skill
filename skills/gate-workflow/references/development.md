@@ -63,7 +63,11 @@ Agent A 的對話／terminal 可以留在原 worktree；實作、驗證、stage 
    其餘 Gate 依「獨立驗收」末段自驗後開始下一個 Gate。
    **指定既有 B 時，發布交接留言前**依「獨立驗收」取得名額、重核並在原目標開新對話。
    以上完成後才寫留言，再派送。交接分成兩處，讓 B 先獨立判讀再對照說法：
-   - **issue 交接留言開頭**固定先寫 `#<單號> Gate <編號>，base <完整 SHA>，head <完整 SHA>`。
+   - **issue 交接留言開頭**與 prompt 共用同一份定位。先寫單號、所屬 Gate 和受驗 head，
+     再逐一列出實際驗收範圍及其 base，所有 SHA 寫全。合派列兩個範圍，各用自己的 base。
+     只驗最終整合時，Gate 編號只表示歸屬，唯一範圍是最終整合，base 只用 issue branch 起點。
+     每個補驗範圍都以前次受驗 head 為 base，另列該範圍原 base。留言開頭與 prompt
+     逐項核對相同後才交接。自驗留言只列當前 Gate 的增量範圍。
      接著列改動檔案、
      依驗收條件編號列出的驗證（執行方式、結果與源頭位置）、`REWORK` 的原因判定與其他開發者
      說明；最後 Gate 另附[結果處理](results.md)「最終整合驗收」的證據。issue 沒列、但完成本 Gate 必須的改動
@@ -83,7 +87,8 @@ Agent A 的對話／terminal 可以留在原 worktree；實作、驗證、stage 
    方法由 B 依 `references/reviewer.md` 決定，交接只提供證據線索。
 6. 立即依「獨立驗收」把 prompt 交給獨立驗收者並等待結論，不需使用者下達驗收指示。
 
-Gate 1 的 diff 起點是 issue branch 的起點；後續 Gate 是上一個 PASS（或自驗）commit。將起點解析為
+Gate 增量的原 base 在 Gate 1 是 issue branch 起點，後續 Gate 是上一個 PASS（或自驗）commit。
+最終整合的原 base 一律是 issue branch 起點。將起點解析為
 固定 SHA，不以會移動的 branch 名稱代替。交接後至結論核對完成，A 暫停修改受驗 worktree。
 
 ## 獨立驗收

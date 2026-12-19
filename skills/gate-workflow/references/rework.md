@@ -1,7 +1,8 @@
 # 處理 TRIM／REWORK
 
-協調者把 B 的退件結論寫入 issue 留言後，依本檔從第 1 步開始處理。角色、紀錄與驗收規則以
-[SKILL.md](../SKILL.md) 為準。
+協調者把 B 的退件結論寫入 issue 留言後，依本檔從第 1 步開始處理。角色見
+[SKILL.md](../SKILL.md) 開頭，紀錄見[結果處理](results.md)「記錄結論與接續 Gate」，
+派送見[開發流程](development.md)「獨立驗收」，判定見[驗收者指引](reviewer.md)「結論」。
 
 ## 1. 計數與返工熔斷
 
