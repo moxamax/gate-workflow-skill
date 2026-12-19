@@ -80,15 +80,28 @@ def run(g, root, repo, action, data, timeout):
     with history(g, root, repo, data, timeout) as db:
         if action == "review_open":
             request = g.digest([owner, g.text(data["request"])])
-            db.execute("""INSERT OR IGNORE INTO rounds
+            inserted = db.execute("""INSERT OR IGNORE INTO rounds
                 (owner,issue,gate,request,token,context) VALUES (?,?,?,?,?,?)""",
-                       (owner, issue, context["gate"], request, uuid.uuid4().hex, key))
+                                  (owner, issue, context["gate"], request, uuid.uuid4().hex, key)).rowcount
             row = db.execute("SELECT * FROM rounds WHERE request=?", (request,)).fetchone()
             check(row["context"] == key)
+            if "replaces" in data:
+                previous = data["replaces"]
+                g.text(previous["source"])
+                proof = g.digest([request, previous])
+                prior = db.execute("""SELECT * FROM rounds WHERE issue=? AND gate=? AND seq<?
+                                      ORDER BY seq DESC LIMIT 1""",
+                                   (issue, row["gate"], row["seq"])).fetchone()
+                check(prior and prior["token"] == previous["round"] and prior["owner"] == owner
+                      and prior["result"] is None and prior["source"] == (None if inserted else proof))
+                receipt = previous["receipt"]
+                check(prior["receipt"] == (None if receipt is None else g.digest(receipt)))
+                db.execute("UPDATE rounds SET effect='superseded',source=? WHERE token=?",
+                           (proof, prior["token"]))
             return dict(state="opened", round=row["token"])
         row = db.execute("SELECT * FROM rounds WHERE token=? AND owner=?",
                          (data["round"], owner)).fetchone()
-        check(row and row["context"] == key)
+        check(row and row["context"] == key and row["effect"] != "superseded")
         receipt = data["receipt"]
         if action == "review_ready":
             check(receipt["environment"] in ("orca", "local"))
@@ -150,7 +163,8 @@ def record(g, db, row, data, rows, current, before):
         change = effect(report, current and data["current"])
         db.execute("""UPDATE rounds SET comment=?,handoff=?,source=?,result=?,effect=?
                       WHERE token=?""", (comment, handoff, source, proof, change, row["token"]))
-    rounds = [r for r in snapshot(db, row["issue"]) if r["gate"] == row["gate"]]
+    rounds = [r for r in snapshot(db, row["issue"])
+              if r["gate"] == row["gate"] and r["effect"] != "superseded"]
     check([r["comment"] for r in rounds] == data["history"] == sorted(set(data["history"])))
     returns = reworks = 0
     for prior in rounds:

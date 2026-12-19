@@ -24,6 +24,14 @@ integration 作鍵，只列本輪受驗範圍，各填實際 base，補驗填補
 1. 寫完交接、派 B 前用 `review_open`，另帶 request（本次新 UUID）。
    opened 回 round。同一請求重試沿用 request 和回合。確實重新派送才換 request。
    取得代號不代表可重新啟動 worker。
+   只有未派出或失聯、沒有收到任何回報，才考慮 replaces。先核實上一輪確定結束、
+   沒有回報紀錄，且原流程允許重派時，在新請求首次呼叫另加 replaces。
+   填上一輪的 round、原 receipt
+   （確認從未就緒才填 null）和 source（本次核查來源定位）。重試原樣保留。
+   已核實無回報的回合不列入 history，不補空值。
+   B 有回報「判讀不獨立，未給結論」時禁止用 replaces。這是有回報的一輪，
+   依第 3 步記錄，history 包含這則原因留言的 id，不計退件。重派只換 request。
+   逾時不代表結束，狀態未明不能自行重派或排除。
 2. B 就緒後用 `review_ready`，另帶 round 及 receipt。成功為 ready。
    receipt 含 environment（orca 或 local）、dispatch、ready、worker、targets。
    Orca 分別取 B 的完整 ctx_ 派送代號、該次就緒回執的唯一定位、實際 session。

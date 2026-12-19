@@ -1613,6 +1613,38 @@ else:
         self.assertEqual(self.run_gate("lookup", dict(issue=41)), original)
         self.assertFalse(self.run_gate("dispatch", self.first)["send"])
 
+    def test_review_redispatch(self):
+        start = self.review_start()
+        lost = self.ready_request(start)
+        self.assertEqual(self.run_gate("review_ready", lost)["state"], "ready")
+        replacement = dict(start, request="second", replaces=dict(
+            round=lost["round"], receipt=lost["receipt"], source="confirmed ended"))
+        first = self.review_report(replacement)
+        self.assertEqual(self.run_gate("review_record", first)["returns"], 1)
+        context = dict(self.context, head=self.commit("fix"))
+        unused = dict(start, request="third", context=context)
+        token = self.run_gate("review_open", unused)["round"]
+        fourth = dict(unused, request="fourth", replaces=dict(
+            round=token, receipt=None, source="confirmed no launch"))
+        second = self.review_report(fourth, old=[2])
+        self.assertEqual(self.run_gate("review_record", second)["reworks"], 2)
+        self.assertEqual(self.run_gate("review_open", fourth)["round"], second["round"])
+        self.assertEqual(self.run_gate("review_ready", dict(lost, round=token, context=context))["state"],
+                         "pending")
+
+    def test_review_unconfirmed_loss(self):
+        start = self.review_start()
+        lost = self.ready_request(start)
+        self.run_gate("review_ready", lost)
+        for change in [dict(receipt=None), dict(source=""), dict(round="unknown")]:
+            proof = dict(round=lost["round"], receipt=lost["receipt"], source="checked")
+            retry = dict(start, request="second", replaces=dict(proof, **change))
+            self.assertEqual(self.run_gate("review_open", retry)["state"], "pending")
+        second = self.review_report(dict(start, request="next"))
+        self.assertEqual(self.run_gate("review_record", second)["state"], "pending")
+        self.assertEqual(self.run_gate("review_open", dict(
+            start, request="next", replaces=proof))["state"], "pending")
+
     def discussion(self, rows):
         self.body = ("- [x] Gate 1 PASS " + "a"*40 + "\n- [x] Gate 2 PASS " + "b"*40
                      + "\n- [ ] Gate 3 查核載入\n- [ ] Gate 4 核對篩選")
