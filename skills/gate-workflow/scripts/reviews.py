@@ -1,4 +1,4 @@
-"""Private, advisory review history. Only explicit review actions load this module."""
+"""Private history for comparison, routing and delivery checks."""
 from contextlib import closing, contextmanager
 from pathlib import Path
 import re
@@ -29,7 +29,7 @@ def validate(context, ticket, root):
 
 
 @contextmanager
-def history(g, root, repo, data, timeout):
+def history(g, root, repo, data, timeout, *, include_flow=False):
     ticket = data["ticket"]
     number = ticket["issue"]
     check(data["role"] == "A")
@@ -40,19 +40,30 @@ def history(g, root, repo, data, timeout):
         path = Path(lock.name).with_name("reviews.sqlite3")
         with closing(sqlite3.connect(path, timeout=0)) as db, db:
             db.row_factory = sqlite3.Row
+            marker = path.with_suffix(".bound")
+            if marker.exists():
+                check(db.execute("""SELECT COUNT(*) FROM sqlite_master
+                                    WHERE type='table' AND name IN ('rounds','rulings')""").fetchone()[0] == 2)
             db.execute("""CREATE TABLE IF NOT EXISTS rounds (
                 seq INTEGER PRIMARY KEY, owner TEXT, issue TEXT, gate INTEGER,
                 request TEXT UNIQUE, token TEXT UNIQUE, context TEXT,
                 dispatch TEXT UNIQUE, ready TEXT UNIQUE, receipt TEXT,
                 comment INTEGER, handoff INTEGER, source TEXT, result TEXT, effect TEXT,
                 UNIQUE(issue, comment))""")
+            if not marker.exists():
+                import rulings
+                rulings.initialize(db)
+                marker.touch()
+            if job["flow"] == 2:
+                check(job["checkout"] == str(root.resolve())
+                      and job["topic"] == g.git(root, "symbolic-ref", "--short", "HEAD"))
             if action_receipt := data.get("receipt"):
                 check(g.digest(g.target_types(action_receipt)) == job["targets"])
                 for field in ("dispatch", "ready", "worker"):
                     value = g.digest(g.text(action_receipt[field]).strip())
                     check(not ledger.execute("SELECT 1 FROM jobs WHERE worker=? OR receipt=?",
                                              (value, value)).fetchone())
-            yield db
+            yield (db, job["flow"]) if include_flow else db
 
 
 def current_target(g, root, repo, context):
@@ -92,6 +103,8 @@ def run(g, root, repo, action, data, timeout, *, route=None):
     with history(g, root, repo, data, timeout) as db:
         if action == "review_open":
             if route:
+                import rulings
+                check(set(rulings.status(db, issue, route["before"])["held"]) <= {"delivery"})
                 check(snapshot(db, issue) == route["before"])
             request = g.digest([owner, g.text(data["request"])])
             inserted = db.execute("""INSERT OR IGNORE INTO rounds
@@ -113,13 +126,21 @@ def run(g, root, repo, action, data, timeout, *, route=None):
                 db.execute("UPDATE rounds SET effect='superseded',source=? WHERE token=?",
                            (proof, prior["token"]))
             if route:
-                db.execute("INSERT INTO locators VALUES (?,?)", (row["token"], route["proof"]))
+                cases = data["plan"]["gates"][context["gate"]-1]["cases"]
+                expected = {}
+                for scope in context["bases"]:
+                    expected[scope] = sorted(cases if scope == "gate" else
+                                             [c for part in data["plan"]["gates"] for c in part["cases"]])
+                db.execute("INSERT INTO locators VALUES (?,?,?,?,?,?,?)",
+                           (row["token"], route["proof"], context["head"], g.digest(cases),
+                            g.digest(expected), route["requirements"], g.digest(data["body"])))
             return dict(state="opened", round=row["token"])
         row = db.execute("SELECT * FROM rounds WHERE token=? AND owner=?",
                          (data["round"], owner)).fetchone()
         check(row and row["context"] == key and row["effect"] != "superseded")
         receipt = data["receipt"]
         if action == "review_ready":
+            check(not row["result"])
             check(receipt["environment"] in ("orca", "local"))
             if receipt["environment"] == "orca":
                 check(re.fullmatch(r"ctx_[a-zA-Z0-9_-]+", receipt["dispatch"]))
@@ -140,8 +161,10 @@ def snapshot(db, issue):
 
 
 def effect(report, current):
-    check(type(report["independent"]) is bool)
-    if not current or not report["independent"]:
+    check(type(report.get("independent", False)) is bool)
+    if not current:
+        return "stale"
+    if not report.get("independent"):
         return "skip"
     scopes = report["scopes"]
     check(scopes.keys() == report["context"]["bases"].keys())
@@ -170,12 +193,19 @@ def record(g, db, row, data, rows, current, before):
     for item in (data["handoff"], data["comment"]):
         check(rows[item["id"]] == (item["updated_at"], g.text(item["body"])))
     source = g.digest([rows[handoff], rows[comment]])
-    proof = g.digest([report, data["current"], handoff, comment, source])
+    proof = g.digest([report, data["current"], handoff, comment, source, data["body"]])
     after = snapshot(db, row["issue"])
     if row["result"]:
         check(row["result"] == proof)
     else:
         check(before == after and row["seq"] == after[-1]["seq"])
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='locators'").fetchone():
+            locator = db.execute("SELECT * FROM locators WHERE token=?", (row["token"],)).fetchone()
+            if locator:
+                current = current and locator["body"] == g.digest(data["body"])
+                if current and data["current"] and report.get("independent"):
+                    actual = {scope: sorted(item["cases"]) for scope, item in report["scopes"].items()}
+                    check(g.digest(actual) == locator["expected"])
         change = effect(report, current and data["current"])
         db.execute("""UPDATE rounds SET comment=?,handoff=?,source=?,result=?,effect=?
                       WHERE token=?""", (comment, handoff, source, proof, change, row["token"]))

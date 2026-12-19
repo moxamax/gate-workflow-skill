@@ -3,22 +3,12 @@ from pathlib import Path
 
 import comparison
 import reviews
+import rulings
 from reviews import check
 
 
 def next_step(g, root, repo, data, timeout):
     result = comparison.run(g, root, repo, data, timeout, formal=True)
-    prior = data["review"]
-    if result["step"] == "blocked" and data.get("restored") and prior:
-        verdicts = {s["verdict"] for s in prior["report"]["scopes"].values()}
-        if "驗收受阻" in verdicts and g.text(data["restored"]):
-            changed = prior["context"]["head"] != g.git(root, "rev-parse", "HEAD")
-            if changed:
-                result["step"] = "supplement"
-            elif not verdicts & {"REWORK", "TRIM"}:
-                result["step"] = "handoff"
-            else:
-                result["step"] = "fix"
     return {name: result[name] for name in ("step", "gate", "returns", "reworks")}
 
 
@@ -43,7 +33,7 @@ def locate(g, root, repo, data, gate):
         check(data["impact"] in ("known", "unknown"))
         report = prior["report"]
         scopes = report["scopes"]
-        if data["impact"] == "known" and prior["current"] and report["independent"]:
+        if data["impact"] == "known" and prior["current"] and report.get("independent"):
             supplement = {name for name in bases if name in scopes and scopes[name]["verdict"] != "驗收受阻"}
             for name in supplement:
                 bases[name] = prior["context"]["head"]
@@ -98,6 +88,8 @@ def run(g, root, repo, action, data, timeout):
     if legacy:
         check(action == "review_open")
         return reviews.run(g, root, repo, action, data, timeout)
+    if action in ("ruling_status", "review_ruling"):
+        return rulings.run(g, root, repo, action, data, timeout)
     if action == "register_snapshot":
         return comparison.register(g, root, repo, data, timeout)
     if action == "review_next":
@@ -105,7 +97,8 @@ def run(g, root, repo, action, data, timeout):
     issue = g.digest([repo, number])
     request = g.digest([g.digest(ticket), g.text(data["request"])])
     with reviews.history(g, root, repo, data, timeout) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS locators (token TEXT PRIMARY KEY, proof TEXT)")
+        db.execute("""CREATE TABLE IF NOT EXISTS locators (
+            token TEXT PRIMARY KEY, proof TEXT, head TEXT, cases TEXT, expected TEXT, requirements TEXT, body TEXT)""")
         before = reviews.snapshot(db, issue)
     existing = before and before[-1]["request"] == request
     replacing = "replaces" in data and not existing
@@ -120,10 +113,15 @@ def run(g, root, repo, action, data, timeout):
         check(action == "review_open" and not any(r["request"] == request for r in before))
         result = next_step(g, root, repo, data, timeout)
         step = result["step"]
-        if step in ("deliver", "open_pr", "wait_merge", "merged"):
+        if step == "recheck":
+            g.text(data["rechecked"])
+            check(data["handoff"]["id"] > data["review"]["comment"]["id"] and data["impact"] == "unknown")
+        elif step == "redispatch":
+            check(data["handoff"] == data["review"]["handoff"] and data["context"] == data["review"]["context"])
+        elif step in ("deliver", "open_pr", "wait_merge", "merged"):
             g.text(data["invalidated"])
         else:
-            check(step in ("handoff", "integration", "supplement", "candidate", "redispatch"))
+            check(step in ("handoff", "integration", "supplement", "candidate"))
         gate = result["gate"]
     check(data["facts"]["prepared"] and data["facts"]["verified"])
     prompt, rows = locate(g, root, repo, data, gate)
@@ -131,6 +129,7 @@ def run(g, root, repo, action, data, timeout):
     if existing or replacing:
         with reviews.history(g, root, repo, data, timeout) as db:
             check(before == reviews.snapshot(db, issue))
+            check(set(rulings.status(db, issue, before)["held"]) <= {"delivery"})
             saved = db.execute("SELECT proof FROM locators WHERE token=?", (row["token"],)).fetchone()
             check(saved and saved["proof"] == proof)
         if action == "review_prompt":
@@ -138,4 +137,5 @@ def run(g, root, repo, action, data, timeout):
             return prompt
         if existing:
             return dict(state="opened", round=row["token"])
-    return reviews.run(g, root, repo, action, data, timeout, route=dict(before=before, proof=proof))
+    return reviews.run(g, root, repo, action, data, timeout, route=dict(
+        before=before, proof=proof, requirements=comparison.requirements(g, data["body"], data["plan"])))

@@ -21,7 +21,29 @@
    後續判斷、交接及交付都用同一份 plan。
 3. 受阻時先停。恢復後另附 restored（恢復依據定位）。若退件仍須分流、分析或修正，
    先完成這些步驟。換 head 時填 impact 為 known 或 unknown，後者一律完整驗收。
+   需要根因分析時先按[退件規則](rework.md)完成並留言，另填 analysis（分析紀錄定位）。
+   遇 recheck，先釐清差異和變更來源，驗證後填 rechecked（核實依據），impact 填 unknown，
+   用新交接完整重驗。redispatch 則要保持原交接與 context，換新 request 開新的 B 對話。
    僅在原 PASS 確實被撤回時，另用 invalidated 填已核實的失效紀錄定位，不沿用原結論。
+
+## 本機裁決
+
+1. flow 2 收到新限制、使用者裁決或續作時，A 先停相關動作。依原始指令核實工作、
+   回合、限制與明確解除範圍。未登記的限制仍要遵守。留言、排除受阻、一般續作指令、
+   舊回執或工具結果都不算解除。改需求先依使用者核准更新 issue 內文並回讀，
+   重新核對快照和受影響驗收，不沿用原 PASS。
+2. 在綁定工作區以 role 為 A、ticket、origin 呼叫 ruling_status。核對 round（未開輪為 null）、
+   revision（本單裁決版次）、held（仍限制）與 released（本輪已解除）。review_next 會記住
+   已觸發的 dispute（反駁）和 fuse（含分析後再發），兩者同時存在時分別處理。
+   先查[退件門檻](rework.md)，不可只報第一個停止原因。
+3. 只有使用者明確決定才用 review_ruling。沿用上述三欄，填最新 round、revision、
+   body（回讀的完整內文）、request（唯一 UUID）、source（使用者決定的非機密唯一定位）、
+   approved 為 true、action 為 hold 或 release、scope 每次一項。review 限派驗收，
+   delivery 限交付，另可對應 dispute 或 fuse。不同範圍分別定位並重查版次。
+   工具只保存來源摘要及必要狀態，只核對登記事項，無法判別真實意圖。
+4. 回 registered 再查 ruling_status、重跑 review_next。解除熔斷僅准本輪照裁決接續，
+   不清計數，不跳過分析或其他限制。過期、重送、寫入失敗或回覆不明都先停，
+   查回合、內文、原決定和本機登記，不換代號硬重試。不得把裁決資料交給 B。
 
 ## 取得 B 的一句話
 

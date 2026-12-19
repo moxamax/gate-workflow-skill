@@ -1076,7 +1076,10 @@ def rounds_proof(root, repo, issue):
     path = root / git(root, "rev-parse", "--git-common-dir") / "gate-workflow/reviews.sqlite3"
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
-        rows = reviews.snapshot(db, digest([repo, issue]))
+        import rulings
+        key = digest([repo, issue])
+        rows = reviews.snapshot(db, key)
+        require(set(rulings.status(db, key, rows)["held"]) <= {"review"}, "delivery_held")
     require(rows and rows[-1]["effect"] == "reset", "missing_pass")
     return rows[-1], digest(rows)
 
@@ -1495,9 +1498,10 @@ def resource(db, root, repo, action, data):
 
 
 def run(root, action, data, timeout):
-    if action in ("review_open", "review_ready", "review_record", "review_compare", "review_next", "review_prompt", "register_snapshot"):
+    routed = ("review_next", "review_prompt", "review_open", "register_snapshot", "ruling_status", "review_ruling")
+    if action in routed or action in ("review_ready", "review_record", "review_compare"):
         try:
-            if action in ("review_next", "review_prompt", "review_open", "register_snapshot"):
+            if action in routed:
                 import routing
                 return routing.run(sys.modules[__name__], root, repository(root), action, data, timeout)
             if action == "review_compare":
@@ -1506,7 +1510,7 @@ def run(root, action, data, timeout):
             import reviews
             return reviews.run(sys.modules[__name__], root, repository(root), action, data, timeout)
         except Exception:
-            # Optional comparisons must never become a workflow stop.
+            # Advisory for comparisons, a mandatory stop for formal actions.
             return {"state": "pending"}
     repo = repository(root)
     if action == "seal_pass":

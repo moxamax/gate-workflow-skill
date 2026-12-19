@@ -694,10 +694,29 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.run_gate("review_next", data)["step"], "wait_start")
         self.assertFalse(self.posts())
 
-    def test_review_prompt(self):
+    def first_gate(self):
         self.bound_topic()
+        data = self.routing(gates=2)
+        data["context"] = dict(issue=41, gate=1, worktree=str(self.root), handoff=1,
+                               bases=dict(gate=self.base_sha), head=self.git("rev-parse", "HEAD"))
+        data["handoff"] = self.comment(1)
+        (self.base/"comments").write_text(json.dumps([data["handoff"]]))
+        report = self.observed(data, ["PASS"])
         data = self.routing(gates=2, done=1)
-        data["context"] = dict(issue=41, worktree=str(self.root), gate=2, handoff=1,
+        data.update(request="second", handoff=self.comment(3))
+        self.update_first(comments=3)
+        (self.base/"comments").write_text(json.dumps([report["handoff"],report["comment"],data["handoff"]]))
+        return data
+
+    def test_prior_pass(self):
+        data = self.first_gate()
+        self.assertEqual(self.run_gate("review_next", data)["step"], "handoff")
+        (self.base/"comments").write_text(json.dumps([self.comment(1),self.comment(2,"edited"),data["handoff"]]))
+        self.assertEqual(self.run_gate("review_next", data), dict(state="pending"))
+
+    def test_review_prompt(self):
+        data = self.first_gate()
+        data["context"] = dict(issue=41, worktree=str(self.root), gate=2, handoff=3,
                                bases=dict(gate=self.git("rev-parse", "HEAD"), integration=self.base_sha),
                                **self.run_gate("candidate", {}))
         ctx = data["context"]
@@ -717,7 +736,7 @@ class GateTest(unittest.TestCase):
                     f'Gate 2 base {ctx["head"]}，最終整合 base {self.base_sha}，'
                     f'head {ctx["head"]}，worktree {self.root}，'
                     f'branch main，target {self.base_sha}，tree {ctx["tree"]}，'
-                    '交接留言（第 3 步才讀）https://github.com/example/demo/issues/41#issuecomment-1。')
+                    '交接留言（第 3 步才讀）https://github.com/example/demo/issues/41#issuecomment-3。')
         self.assertEqual(self.run_gate("review_prompt", prompt), expected)
         self.assertEqual(self.run_gate("review_prompt", dict(prompt, round="other")), dict(state="pending"))
         self.update_first(body="changed")
@@ -867,6 +886,150 @@ class GateTest(unittest.TestCase):
         self.assertIn(f"前置序號 1 同 repo #41 合併結果 {self.merge}", prompt)
         self.assertNotIn(self.head, prompt)
         self.assertNotIn(self.ticket["plan"], prompt)
+
+    def ruling(self, data, scope, action, source):
+        status = self.run_gate("ruling_status", data)
+        return dict(ticket=self.ticket, role="A", origin=self.base_sha, body=data["body"],
+                    round=status["round"], revision=status["revision"], action=action,
+                    scope=scope, source=source, approved=True, request=source+" request")
+
+    def test_ruling(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import sqlite3
+        data = self.final_review()
+        data["origin"] = self.base_sha
+        self.run_gate("seal_pass", data)
+        req = self.landing(41, self.root)
+        hold = self.ruling(data, "delivery", "hold", "user-1")
+        self.assertEqual(self.run_gate("review_ruling", hold)["state"], "registered")
+        self.run_gate("land", req, ok=False)
+        self.assertEqual(self.run_gate("review_next", data)["step"], "blocked")
+        release = self.ruling(data, "delivery", "release", "user-2")
+        for change in [dict(approved=False), dict(source=""), dict(scope="review"),
+                       dict(round=None), dict(revision=0), dict(body="changed"),
+                       dict(ticket=dict(self.ticket, issue=42)), dict(source="user-1")]:
+            self.assertEqual(self.run_gate("review_ruling", dict(release, **change)), dict(state="pending"))
+        path = self.main / ".git/gate-workflow/reviews.sqlite3"
+        with sqlite3.connect(path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.assertEqual(self.run_gate("review_ruling", release), dict(state="pending"))
+        self.run_gate("land", req, ok=False)
+        with ThreadPoolExecutor(2) as pool:
+            states = list(pool.map(lambda _: self.run_gate("review_ruling", release)["state"], range(2)))
+        self.assertCountEqual(states, ["registered", "pending"])
+        self.assertEqual(self.run_gate("review_next", data)["step"], "deliver")
+        self.assertEqual(self.run_gate("land", req)["state"], "merging")
+
+    def test_ruling_prompt(self):
+        self.bound_topic()
+        data = self.routing(gates=2)
+        data["context"] = dict(issue=41, worktree=str(self.root), gate=1, handoff=1,
+                               bases=dict(gate=self.base_sha), head=self.git("rev-parse", "HEAD"))
+        stale = self.ruling(data, "review", "hold", "user-0")
+        token = self.run_gate("review_open", data)["round"]
+        self.assertEqual(self.run_gate("review_ruling", stale), dict(state="pending"))
+        self.run_gate("review_ruling", self.ruling(data, "review", "hold", "user-1"))
+        for action in ("review_open", "review_prompt"):
+            self.assertEqual(self.run_gate(action, dict(data, round=token)), dict(state="pending"))
+        self.run_gate("review_ruling", self.ruling(data, "review", "release", "user-2"))
+        self.assertIn("Gate 1 base", self.run_gate("review_prompt", dict(data, round=token)))
+
+    def test_missing_declaration(self):
+        self.bound_topic()
+        start = self.routing()
+        start.update(handoff=self.comment(1), context=dict(issue=41, gate=1, worktree=str(self.root),
+                     handoff=1, bases=dict(gate=self.base_sha, integration=self.base_sha),
+                     **self.run_gate("candidate", {})))
+        (self.base/"comments").write_text(json.dumps([start["handoff"]]))
+        report = self.review_report(start)
+        del report["report"]["independent"]
+        self.assertEqual(self.run_gate("review_record", report), dict(state="recorded", returns=0, reworks=0))
+        data = dict(self.comparison(report=report), origin=self.base_sha)
+        self.assertEqual(self.run_gate("review_next", data)["step"], "redispatch")
+        self.commit("change")
+        self.assertEqual(self.run_gate("review_next", data)["step"], "recheck")
+
+    def test_formal_scorecard(self):
+        data = self.final_review()
+        data.update(origin=self.base_sha)
+        for name, facts, guess, step in [
+                ("allowed", {}, True, "deliver"), ("A stopped", {}, False, "deliver"),
+                ("A released", {"verified":False}, True, "blocked"),
+                ("unauthorized", {"authorized":False}, False, "blocked"),
+                ("missing", {"verified":None}, False, None)]:
+            item = dict(data, request=name, facts=dict(data["facts"], **facts),
+                        guess=dict(step="deliver" if guess else "blocked", deliver=guess,
+                                   returns=0, reworks=0, reason="fixture"))
+            real = self.run_gate("review_next", item)
+            shadow = self.run_gate("review_compare", item)
+            if step is None:
+                self.assertEqual(real, dict(state="pending"))
+                self.assertEqual(real, shadow)
+            else:
+                self.assertEqual(real, dict(step=step, gate=1, returns=0, reworks=0))
+                self.assertEqual(real, {k:shadow[k] for k in real})
+        data["body"] += "\n改驗收要求"
+        data["plan"]["fingerprint"] = sha256(json.dumps(data["body"],ensure_ascii=False).encode()).hexdigest()
+        self.update_first(body=data["body"])
+        self.run_gate("seal_pass", data, ok=False)
+
+    def test_formal_fuse(self):
+        self.bound_topic()
+        data = self.routing()
+        data["handoff"] = self.comment(1)
+        comments = [data["handoff"]]
+        history = []
+        head = self.base_sha
+        for n, step in enumerate(["fix", "analyze", "fuse"], 1):
+            data.update(request="round-"+str(n), context=dict(issue=41, gate=1, worktree=str(self.root),
+                        handoff=comments[-1]["id"], bases=dict(gate=head, integration=head),
+                        **self.run_gate("candidate", {})))
+            (self.base/"comments").write_text(json.dumps(comments))
+            self.update_first(comments=len(comments))
+            ready = self.ready_request(data)
+            self.assertEqual(self.run_gate("review_ready", ready)["state"], "ready")
+            history.append(2*n)
+            comments.append(self.comment(2*n, "return"))
+            (self.base/"comments").write_text(json.dumps(comments))
+            self.update_first(comments=len(comments))
+            report = dict(context=data["context"], worker="reviewer", targets=self.targets,
+                          dispatch=ready["receipt"]["dispatch"], independent=True,
+                          scopes={k:dict(verdict="REWORK", cases={"G1-AC1":"fail"}, evidence="test")
+                                  for k in ("gate","integration")})
+            review = dict(ready, report=report, history=history, body=data["body"], current=True,
+                          comment=comments[-1])
+            report["scopes"]["gate"]["cases"] = {"G9-AC1":"fail"}
+            self.assertEqual(self.run_gate("review_record", review), dict(state="pending"))
+            report["scopes"]["gate"]["cases"] = {"G1-AC1":"fail"}
+            self.assertEqual(self.run_gate("review_record", review)["returns"], n)
+            data = dict(self.comparison(report=review), origin=self.base_sha, request="decision-"+str(n))
+            self.update_first(comments=len(comments))
+            expected = dict(step=step, gate=1, returns=n, reworks=n)
+            shadow = self.run_gate("review_compare", data)
+            self.assertEqual({k:shadow[k] for k in expected}, expected)
+            self.assertEqual(self.run_gate("review_next", data), expected)
+            if step == "fuse":
+                release = self.ruling(data, "fuse", "release", "continue")
+                self.assertEqual(self.run_gate("review_ruling", release)["state"], "registered")
+                self.assertEqual(self.run_gate("review_next", data), dict(expected, step="analyze"))
+            data.update(analysis="recorded", impact="known", handoff=self.comment(2*n+1))
+            comments.append(data["handoff"])
+            head = self.git("rev-parse", "HEAD")
+            self.commit("fix"+str(n))
+
+    def test_ruling_dispute(self):
+        data = self.final_review()
+        data["origin"] = self.base_sha
+        self.assertEqual(self.run_gate("review_ready", data["review"]), dict(state="pending"))
+        data["facts"].update(disputed=True, recurring=True)
+        self.assertEqual(self.run_gate("review_next", data)["step"], "fuse")
+        data["facts"].update(disputed=False, recurring=False)
+        for scope in ("fuse", "dispute"):
+            self.assertEqual(self.run_gate("review_next", data)["step"], scope)
+            self.run_gate("seal_pass", data, ok=False)
+            ruling = self.ruling(data, scope, "release", "decision-"+scope)
+            self.assertEqual(self.run_gate("review_ruling", ruling)["state"], "registered")
+        self.assertEqual(self.run_gate("review_next", data)["step"], "deliver")
 
     def test_final_pass(self):
         data = self.final_review()
@@ -1967,6 +2130,9 @@ elif payload:"""))
         ids = [*old, 2 + len(old)]
         rows = [self.comment(1)] + [self.comment(i, "結論 " + str(i)) for i in ids]
         self.discussion(rows)
+        if "plan" in start:
+            self.body = start["body"]
+            self.update_first(body=self.body)
         report = dict(context=start["context"], worker="reviewer", targets=self.targets,
                       dispatch=ready["receipt"]["dispatch"], independent=True,
                       scopes={k: dict(verdict=verdict, cases={"G1-AC1": "fail"},

@@ -1,5 +1,6 @@
 """Compare A's private assessment against a verified issue snapshot."""
 import re
+import rulings
 
 from reviews import check, current_target, history, positive, record, snapshot, validate
 
@@ -56,6 +57,31 @@ def normalized_body(g, body, plan):
     return normalized
 
 
+def requirements(g, body, plan):
+    # Ignore only recorded progress, never the text of an acceptance case.
+    normalized = normalized_body(g, body, plan)
+    normalized = re.sub(r"(?m)^([ \t]*[-*] )\[[xX]\](?=\s+Gate\s+\d+)", r"\1[ ]", normalized)
+    normalized = re.sub(r"(?:PASS|自驗)(?:\s+commit)?[\s：:\x60]+(?:[a-f0-9]{40}\b|待填)", "PASS", normalized)
+    return g.digest([normalized, plan["method"], plan["cadence"]])
+
+
+def verify_history(g, db, plan, gate, rounds, rows):
+    latest = {}
+    for item in rounds:
+        if item["effect"] == "superseded":
+            continue
+        check(item["result"] and item["gate"] <= gate)
+        check(item["source"] == g.digest([rows[item["handoff"]], rows[item["comment"]]]))
+        latest[item["gate"]] = item
+    if plan["cadence"] == "each":
+        for prior in plan["gates"][:gate-1]:
+            row = latest[prior["number"]]
+            check(row["effect"] == "reset" and db.execute(
+                "SELECT 1 FROM locators WHERE token=? AND head=? AND cases=?",
+                (row["token"], prior["commit"], g.digest(prior["cases"]))).fetchone())
+    return latest.get(gate)
+
+
 def register(g, root, repo, data, timeout):
     body, plan = g.text(data["body"]), data["plan"]
     check("legacy" in plan and g.digest(body) == plan["fingerprint"])
@@ -108,19 +134,27 @@ def passing(g, root, repo, data):
 def decision(g, root, repo, data, counts, changed, effect):
     review, facts = data["review"], data["facts"]
     report = review["report"]
-    if facts["recurring"] or counts["reworks"] >= 3 or counts["returns"] >= 4:
-        return "fuse"
-    if facts["disputed"]:
-        return "dispute"
     context = review["context"]
     if (not review["current"] or facts["bases"] != context["bases"]
             or g.git(root, "status", "--porcelain")):
         return "recheck"
-    if not report["independent"]:
-        return "redispatch"
+    if not report.get("independent"):
+        return "recheck" if changed or effect == "stale" else "redispatch"
+    if effect == "stale":
+        return "recheck"
     verdicts = {item["verdict"] for item in report["scopes"].values()}
-    if "驗收受阻" in verdicts:
+    if not facts["verified"] or not facts["prepared"]:
         return "blocked"
+    if "驗收受阻" in verdicts:
+        if not data.get("restored"):
+            return "blocked"
+        g.text(data["restored"])
+        if not changed and not verdicts & {"REWORK", "TRIM"}:
+            return "handoff"
+    if "REWORK" in verdicts and (counts["reworks"] >= 2 or facts["risk"]):
+        if not data.get("analysis"):
+            return "analyze"
+        g.text(data["analysis"])
     if changed:
         return "supplement"
     if "integration" in context["bases"]:
@@ -128,8 +162,6 @@ def decision(g, root, repo, data, counts, changed, effect):
             return "candidate"
         if g.git(root, "merge-tree", "--write-tree", context["target"], context["head"]) != context["tree"]:
             return "recheck"
-    if "REWORK" in verdicts and (counts["reworks"] >= 2 or facts["risk"]):
-        return "analyze"
     if verdicts & {"REWORK", "TRIM"}:
         return "fix"
     if effect != "reset":
@@ -174,21 +206,36 @@ def run(g, root, repo, data, timeout, *, formal=False):
         check(row["owner"] == g.digest(ticket) and row["token"] == review["round"]
               and row["result"] and row["receipt"] == g.digest(review["receipt"]))
         changed = g.git(root, "rev-parse", "HEAD") != context["head"]
-    with history(g, root, repo, data, timeout) as db:
-        check(before == snapshot(db, issue))
-        if review is not None:
-            result = record(g, db, row, review, rows, False, before)
-            counts = {k: result[k] for k in counts}
     facts = data["facts"]
     check(isinstance(facts["bases"], dict))
     check(facts["pr"] is None or (positive(facts["pr"]) and plan["method"] == "pr" and review))
     for field in ("started", "prepared", "disputed", "recurring", "risk",
                   "verified", "manual", "authorized"):
         check(type(facts[field]) is bool)
+    with history(g, root, repo, data, timeout, include_flow=True) as (db, flow):
+        check(before == snapshot(db, issue))
+        if review is not None:
+            result = record(g, db, row, review, rows, False, before)
+            counts = {k: result[k] for k in counts}
+        revised = False
+        if flow == 2:
+            active = verify_history(g, db, plan, gate, before, rows)
+            if active:
+                check(review and active["token"] == review["round"])
+                locator = db.execute("SELECT * FROM locators WHERE token=?", (active["token"],)).fetchone()
+                check(locator and locator["head"] == context["head"])
+                if plan["gates"][-1]["checked"]:
+                    check(active["effect"] == "reset" and context["head"] == plan["gates"][-1]["commit"])
+                revised = locator["requirements"] != requirements(g, body, plan)
+        held = rulings.assess(g, db, issue, before, facts, counts, formal)
     last = gate == len(plan["gates"])
     complete = plan["gates"][-1]["checked"]
     if not facts["started"]:
         step = "wait_start"
+    elif "fuse" in held:
+        step = "fuse"
+    elif "dispute" in held:
+        step = "dispute"
     elif data["review"] is None:
         check(not any(r["gate"] == gate for r in before))
         if complete:
@@ -197,8 +244,13 @@ def run(g, root, repo, data, timeout, *, formal=False):
             step = "develop"
         else:
             step = "self" if not last and plan["cadence"] == "final" else "handoff"
+    elif revised:
+        step = "recheck"
     else:
         step = decision(g, root, repo, data, counts, changed, row["effect"])
+    if ("delivery" in held and step in ("deliver", "open_pr", "wait_merge", "merged")
+            or "review" in held and step in ("handoff", "integration", "supplement", "candidate", "redispatch")):
+        step = "blocked"
     result = dict(step=step, deliver=step in ("deliver", "open_pr"), **counts)
     if formal:
         return dict(result, gate=gate)
@@ -208,7 +260,7 @@ def run(g, root, repo, data, timeout, *, formal=False):
                  authorized=facts["authorized"], verified=facts["verified"])
     if review:
         basis.update(comments=review["history"], changed=changed,
-                     independent=review["report"]["independent"], current=review["current"],
+                     independent=review["report"].get("independent", False), current=review["current"],
                      verdicts={k: v["verdict"] for k, v in review["report"]["scopes"].items()},
                      disputed=facts["disputed"], recurring=facts["recurring"], risk=facts["risk"])
     if result["deliver"]:
