@@ -53,6 +53,12 @@ elif "/commits/" in endpoint:
 elif "/pulls/" in endpoint:
     result = json.loads((base / "pr").read_text())
 elif endpoint.split("/")[-2].isdigit() and "/comments?" in endpoint:
+    if os.getenv("SLOW_REVIEW"):
+        (base / "reading").touch()
+        for _ in range(500):
+            if (base / "continue").exists():
+                break
+            time.sleep(.02)
     page = int(endpoint.rsplit("=", 1)[1])
     rows = json.loads((base / "comments").read_text())
     result = rows[100*(page-1):100*page]
@@ -1433,6 +1439,179 @@ else:
         (self.root / "local-change").touch()
         self.run_gate("dispatch", self.first, ok=False)
         self.assertEqual(self.run_gate("lookup", dict(issue=41))["state"], "idle")
+
+    def review_start(self):
+        self.two_jobs()
+        self.ticket = self.run_gate("lookup", dict(issue=41))["ticket"]
+        self.context = dict(issue=41, gate=1, worktree=str(self.root),
+                            head=self.git("rev-parse", "HEAD"), handoff=1,
+                            bases=dict(gate="a"*40))
+        return dict(ticket=self.ticket, role="A", request="first", context=self.context,
+                    handoff=self.comment(1))
+
+    def test_review_round(self):
+        start = self.review_start()
+        first = self.run_gate("review_open", start)
+        self.assertEqual(first, self.run_gate("review_open", start))
+        self.assertNotEqual(first["round"], self.run_gate(
+            "review_open", dict(start, request="retry"))["round"])
+        for change in [dict(ticket=dict(self.ticket, attempt="old")),
+                       dict(context=dict(self.context, gate=2)), dict(role="B")]:
+            self.assertEqual(self.run_gate("review_open", dict(start, **change))["state"], "pending")
+
+    def ready_request(self, start):
+        token = self.run_gate("review_open", start)["round"]
+        receipt = dict(environment="orca", dispatch="ctx_"+token, ready="ready-"+token,
+                       worker="reviewer", targets=self.targets)
+        return dict(ticket=self.ticket, role="A", round=token,
+                    context=start["context"], receipt=receipt, handoff=start["handoff"])
+
+    def test_review_receipt(self):
+        ready = self.ready_request(self.review_start())
+        receipt = ready["receipt"]
+        for change in [dict(dispatch="41"), dict(worker="41"), dict(ready=""),
+                       dict(targets=dict(self.targets, families=dict(A="gpt", B="gemini")))]:
+            self.assertEqual(self.run_gate("review_ready", dict(
+                ready, receipt=dict(receipt, **change)))["state"], "pending")
+        self.assertEqual(self.run_gate("review_ready", ready)["state"], "ready")
+        self.assertEqual(self.run_gate("review_ready", dict(
+            ready, receipt=dict(receipt, worker="another")))["state"], "pending")
+        other = self.ready_request(dict(ready, request="new"))
+        other["receipt"]["dispatch"] = receipt["dispatch"]
+        self.assertEqual(self.run_gate("review_ready", other)["state"], "pending")
+        other["receipt"].update(environment="local", dispatch="launch", ready="started")
+        self.assertEqual(self.run_gate("review_ready", other)["state"], "ready")
+
+    def review_report(self, start, verdict="REWORK", old=()):
+        ready = self.ready_request(start)
+        self.assertEqual(self.run_gate("review_ready", ready)["state"], "ready")
+        ids = [*old, 2 + len(old)]
+        rows = [self.comment(1)] + [self.comment(i, "結論 " + str(i)) for i in ids]
+        self.discussion(rows)
+        report = dict(context=start["context"], worker="reviewer", targets=self.targets,
+                      dispatch=ready["receipt"]["dispatch"], independent=True,
+                      scopes={k: dict(verdict=verdict, cases={"G1-AC1": "fail"},
+                                      evidence="test-1") for k in start["context"]["bases"]})
+        return dict(ready, report=report, body=self.body, comment=rows[-1], history=ids,
+                    handoff=rows[0], current=True)
+
+    def test_review_count(self):
+        start = self.review_start()
+        self.context.update(branch="main", target=self.base_sha,
+                            tree=self.git("rev-parse", "HEAD^{tree}"))
+        self.context["bases"]["integration"] = self.base_sha
+        first = self.review_report(start)
+        result = self.run_gate("review_record", first)
+        self.assertEqual(result, dict(state="recorded", returns=1, reworks=1))
+        self.assertEqual(self.run_gate("review_record", first), result)
+        context = dict(self.context, head=self.commit("fix"))
+        second = self.review_report(dict(start, request="second", context=context), "TRIM", [2])
+        second["report"]["scopes"]["integration"]["verdict"] = "驗收受阻"
+        self.assertEqual(self.run_gate("review_record", second),
+                         dict(state="recorded", returns=2, reworks=1))
+        third = self.review_report(dict(start, request="third", context=context), "PASS", [2, 3])
+        for item in third["report"]["scopes"].values():
+            item["cases"]["G1-AC1"] = "pass"
+        self.assertEqual(self.run_gate("review_record", third),
+                         dict(state="recorded", returns=0, reworks=0))
+
+    def test_review_history_integrity(self):
+        start = self.review_start()
+        first = self.review_report(start)
+        report = first["report"]
+        for changed in [dict(worker="other"), dict(dispatch="ctx_other"),
+                        dict(context=dict(self.context, head="f"*40)), dict(scopes={})]:
+            self.assertEqual(self.run_gate("review_record", dict(
+                first, report=dict(report, **changed)))["state"], "pending")
+        for bad in [dict(history=[9, 2]), dict(round="forged"), dict(comment=self.comment(2)),
+                    dict(receipt=dict(first["receipt"], ready="other"))]:
+            self.assertEqual(self.run_gate("review_record", dict(first, **bad))["state"], "pending")
+        report["independent"] = False
+        self.assertEqual(self.run_gate("review_record", first)["returns"], 0)
+        second = self.review_report(dict(start, request="next"), old=[2])
+        self.commit("changed")
+        self.assertEqual(self.run_gate("review_record", second)["returns"], 0)
+        self.discussion([self.comment(1), self.comment(2, "編輯"), second["comment"]])
+        self.assertEqual(self.run_gate("review_record", second)["state"], "pending")
+
+    def test_review_changed_handoff(self):
+        start = self.review_start()
+        first = self.review_report(start)
+        first["handoff"] = self.comment(1, "改寫交接")
+        self.discussion([first["handoff"], first["comment"]])
+        self.assertEqual(self.run_gate("review_record", first)["state"], "pending")
+
+    def test_review_concurrent(self):
+        from concurrent.futures import ThreadPoolExecutor
+        first = self.review_report(self.review_start())
+        topic = self.topic("other-issue", {"a": "one"})
+        land = self.landing(43, topic)
+        resource = self.resource_step(43, "A", "parallel", "database")
+        with ThreadPoolExecutor(2) as pool:
+            calls = [pool.submit(self.run_gate, "review_record", first, SLOW_REVIEW="1")
+                     for _ in range(2)]
+            try:
+                for _ in range(150):
+                    if (self.base / "reading").exists():
+                        break
+                    time.sleep(.02)
+                self.assertTrue((self.base / "reading").exists())
+                self.assertTrue(self.run_gate("acquire", resource)["run"])
+                self.run_gate("release", resource)
+                self.assertTrue(self.run_gate("land", land, root=topic, timeout=1)["run"])
+                self.assertFalse(any(f.done() for f in calls))
+            finally:
+                (self.base / "continue").touch()
+            for call in calls:
+                self.assertEqual(call.result()["returns"], 1)
+        self.assertEqual(self.run_gate("review_record", first)["returns"], 1)
+
+    def test_review_isolation(self):
+        start = self.review_start()
+        storage = self.database().with_name("reviews.sqlite3")
+        self.assertFalse(storage.exists())
+        storage.mkdir()
+        self.assertEqual(self.run_gate("review_open", start)["state"], "pending")
+        step = self.resource_step(41, "A", "check", "browser")
+        self.assertTrue(self.run_gate("acquire", step)["run"])
+        self.run_gate("release", step)
+        storage.rmdir()
+        first = self.review_report(start)
+        before = self.posts()
+        log = self.git("log", "--all", "--format=%H")
+        original = self.run_gate("lookup", dict(issue=41))
+        calls = len(self.requests())
+        self.assertEqual(self.run_gate("review_record", first)["returns"], 1)
+        self.assertEqual(self.run_gate("lookup", dict(issue=41)), original)
+        self.assertEqual(self.git("log", "--all", "--format=%H"), log)
+        self.assertEqual(len(self.requests()) - calls, 3)
+        self.assertEqual(self.posts(), before)
+        self.assertNotIn(b"reviewer", storage.read_bytes())
+        self.assertNotIn(b"test-1", storage.read_bytes())
+        self.cli.with_name("reviews.py").unlink()
+        self.assertEqual(self.run_gate("review_record", first)["state"], "pending")
+        self.assertEqual(self.run_gate("lookup", dict(issue=41)), original)
+
+    def test_review_stale_candidate(self):
+        start = self.review_start()
+        self.context.update(self.run_gate("candidate", {}))
+        self.context["bases"] = dict(integration=self.base_sha)
+        first = self.review_report(start)
+        (self.base / "tip").write_text("b"*40)
+        self.assertEqual(self.run_gate("review_record", first)["returns"], 0)
+
+    def test_review_old_ledger(self):
+        current = self.cli
+        self.cli = current.with_name("previous.py")
+        self.cli.write_bytes(subprocess.check_output([
+            "git", "-C", str(SKILL), "show",
+            "e5a3e58bc9b41068a4d45301e705849aeb48aec0:skills/gate-workflow/scripts/gate.py"]))
+        start = self.review_start()
+        original = self.run_gate("lookup", dict(issue=41))
+        self.cli = current
+        self.assertEqual(self.run_gate("review_open", start)["state"], "opened")
+        self.assertEqual(self.run_gate("lookup", dict(issue=41)), original)
+        self.assertFalse(self.run_gate("dispatch", self.first)["send"])
 
     def discussion(self, rows):
         self.body = ("- [x] Gate 1 PASS " + "a"*40 + "\n- [x] Gate 2 PASS " + "b"*40

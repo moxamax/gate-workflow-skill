@@ -1238,6 +1238,13 @@ def resource(db, root, repo, action, data):
 
 
 def run(root, action, data, timeout):
+    if action in ("review_open", "review_ready", "review_record"):
+        try:
+            import reviews
+            return reviews.run(sys.modules[__name__], root, repository(root), action, data, timeout)
+        except Exception:
+            # Optional comparisons must never become a workflow stop.
+            return {"state": "pending"}
     repo = repository(root)
     if action in ("comment_index", "register_comments"):
         heads = data["completed"]
