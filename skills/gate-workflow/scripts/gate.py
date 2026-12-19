@@ -223,6 +223,102 @@ def issue_number(item):
     return item["number"]
 
 
+def comments(repo, data):
+    number = data["issue"]
+    require(data["role"] == "A" and type(number) is int and number > 0, "invalid_reader")
+    path = f"issues/{number}"
+    issue = read(repo, path)
+    count = issue["comments"]
+    require(issue_number(issue) == number and "pull_request" not in issue
+            and type(count) is int and count >= 0 and text(issue["body"]) == text(data["body"]),
+            "check_issue")
+    rows = {}
+    page = 1
+    while True:
+        items = read(repo, f"{path}/comments?per_page=100&page={page}")
+        require(isinstance(items, list) and len(items) <= 100, "invalid_page")
+        for item in items:
+            key = item["id"]
+            require(type(key) is int and key > 0 and key not in rows, "unstable_page")
+            rows[key] = (text(item["updated_at"]), text(item["body"]))
+        require(len(rows) <= count, "unstable_page")
+        if len(items) < 100:
+            break
+        page += 1
+    latest = read(repo, path)
+    require(len(rows) == count and issue_number(latest) == number
+            and latest["comments"] == count and latest["body"] == issue["body"]
+            and latest.get("updated_at") == issue.get("updated_at"), "unstable_page")
+    return rows
+
+
+def reading_context(data):
+    return digest([text(data["body"]), data["completed"]])
+
+
+def register_comments(root, repo, data, rows, timeout):
+    require(data["full_read"] is True and data["completed"] is not None, "full_read_required")
+    labels = data["comments"]
+    require(isinstance(labels, list) and len(labels) == len(rows), "check_comments")
+    records = []
+    context = reading_context(data)
+    for (key, (updated, body)), label in zip(rows.items(), labels):
+        require(type(label["gate"]) is int and label["gate"] > 0
+                and label["scope"] in ("gate", "integration", "issue")
+                and label["kind"] in ("handoff", "self", "pass", "other")
+                and type(label["pending"]) is bool, "invalid_classification")
+        require(type(label["id"]) is int and label["id"] == key and label["updated_at"] == updated
+                and text(label["body"]) == body, "check_comments")
+        records.append((repo, data["issue"], key, updated, digest(body), label["gate"],
+                        label["scope"], label["kind"], label["pending"], context))
+    with ledger(root, timeout) as (db, _), db:
+        db.execute("""CREATE TABLE IF NOT EXISTS comment_notes (
+            repo TEXT, issue INTEGER, id INTEGER, updated TEXT, fingerprint TEXT,
+            gate INTEGER, scope TEXT, kind TEXT, pending INTEGER, context TEXT, PRIMARY KEY(repo,issue,id))""")
+        saved = db.execute("SELECT id FROM comment_notes WHERE repo=? AND issue=?",
+                           (repo, data["issue"]))
+        require(all(row["id"] in rows for row in saved), "missing_comment")
+        db.executemany("INSERT OR REPLACE INTO comment_notes VALUES (?,?,?,?,?,?,?,?,?,?)", records)
+    return dict(registered=len(records))
+
+
+def comment_notes(root, repo, number):
+    path = root / git(root, "rev-parse", "--git-common-dir") / "gate-workflow/operations.sqlite3"
+    if not path.exists():
+        return {}
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='comment_notes'").fetchone():
+            return {}
+        db.row_factory = sqlite3.Row
+        return {r["id"]: r for r in db.execute(
+            "SELECT * FROM comment_notes WHERE repo=? AND issue=?", (repo, number))}
+
+
+def comment_index(root, repo, data, rows):
+    notes = comment_notes(root, repo, data["issue"])
+    require(notes.keys() <= rows.keys(), "missing_comment")
+    context = reading_context(data)
+    previous = len(data["completed"] or [])
+    index, needed = [], []
+    for key, (updated, body) in rows.items():
+        note = notes.get(key)
+        if not note:
+            state = "new"
+        elif note["updated"] != updated or note["fingerprint"] != digest(body):
+            state = "changed"
+        elif note["context"] != context:
+            state = "stale"
+        else:
+            state = "same"
+        kind = note["kind"] if state == "same" else None
+        index.append([key, len(body), state, kind])
+        if kind in ("handoff", "self", "pass") and note["scope"] == "gate" and not note["pending"]:
+            if note["gate"] < previous or (note["gate"] == previous and kind == "handoff"):
+                continue
+        needed.append(key)
+    return dict(index=index, read=needed)
+
+
 def inventory(plan):
     page = 1
     found = {}
@@ -1143,6 +1239,14 @@ def resource(db, root, repo, action, data):
 
 def run(root, action, data, timeout):
     repo = repository(root)
+    if action in ("comment_index", "register_comments"):
+        heads = data["completed"]
+        require(heads is None or (isinstance(heads, list) and all(
+            isinstance(h, str) and re.fullmatch("[a-f0-9]{40}", h) for h in heads)), "invalid_heads")
+        rows = comments(repo, data)
+        if action == "register_comments":
+            return register_comments(root, repo, data, rows, timeout)
+        return comment_index(root, repo, data, rows)
     if action == "candidate":
         return candidate(root, repo, data)
     if action in ("land", "reconcile", "retry_push", "withdraw_land"):

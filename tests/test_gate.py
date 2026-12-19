@@ -52,6 +52,10 @@ elif "/commits/" in endpoint:
     result = {"sha": (base / "tip").read_text()}
 elif "/pulls/" in endpoint:
     result = json.loads((base / "pr").read_text())
+elif endpoint.split("/")[-2].isdigit() and "/comments?" in endpoint:
+    page = int(endpoint.rsplit("=", 1)[1])
+    rows = json.loads((base / "comments").read_text())
+    result = rows[100*(page-1):100*page]
 elif "?" in endpoint:
     page = int(endpoint.rsplit("=", 1)[1])
     if os.getenv("FAIL_PAGE") == str(page):
@@ -1429,3 +1433,187 @@ else:
         (self.root / "local-change").touch()
         self.run_gate("dispatch", self.first, ok=False)
         self.assertEqual(self.run_gate("lookup", dict(issue=41))["state"], "idle")
+
+    def discussion(self, rows):
+        self.body = ("- [x] Gate 1 PASS " + "a"*40 + "\n- [x] Gate 2 PASS " + "b"*40
+                     + "\n- [ ] Gate 3 查核載入\n- [ ] Gate 4 核對篩選")
+        self.remote.write_text(json.dumps([dict(number=41, body=self.body, comments=len(rows))]))
+        (self.base / "comments").write_text(json.dumps(rows))
+        return dict(role="A", issue=41, body=self.body, completed=["a"*40, "b"*40])
+
+    def comment(self, number, body="例行交接"):
+        return dict(id=number, body=body, updated_at="2026-01-01T00:00:00Z")
+
+    def test_comments_no_index(self):
+        rows = [self.comment(i) for i in range(1, 102)]
+        request = self.discussion(rows)
+        result = self.run_gate("comment_index", request)
+        self.assertEqual(result["read"], list(range(1, 102)))
+        self.assertEqual(result["index"][-1], [101, 4, "new", None])
+        self.assertFalse(self.database().parent.exists())
+        self.assertEqual([args[3].split("issues/")[1] for args, _ in self.requests()],
+                         ["41", "41/comments?per_page=100&page=1",
+                          "41/comments?per_page=100&page=2", "41"])
+        self.assertFalse(self.posts())
+
+    def four_gates(self):
+        contents = [
+            (1, "other", "角色指定。A 使用 Codex，B 指定 Claude，逐 Gate 驗收。"),
+            (1, "handoff", "交接。首頁待決定清單。G1-AC1 只取 pending，已完成與封存不顯示。"
+             "G1-AC2 載入時不顯示空清單。G1-AC3 空查詢顯示提示。三項均以本機資料驗證，"
+             "輸入與輸出見兩份測試附件索引，交由獨立驗收。"),
+            (1, "handoff", "交接附件索引一。首頁待決定清單的單元測試。"
+             "篩選輸入見 fixtures/pending.json，輸出見 reports/pending.txt。"
+             "混合狀態只剩甲，空查詢回傳空陣列，封存與已完成的資料皆排除。"),
+            (1, "handoff", "交接附件索引二。載入畫面測試。"
+             "初始、等待、完成三態分別見 reports/start.png、reports/loading.png、reports/done.png。"
+             "模擬慢速取得清單，等待期間僅顯示進度，取得後才顯示清單或空提示。"),
+            (1, "pass", "第一關 PASS " + "a"*40 + "。G1-AC1 至 G1-AC3 成立。"
+             "獨立重跑篩選、空查詢及載入三態，分別得到一筆、零筆、等待後顯示結果。"),
+            (2, "handoff", "第二關交接。待決定清單逐筆加上延誤影響。"
+             "G2-AC1 有影響時顯示原因，G2-AC2 缺影響時維持原清單順序。"
+             "本機驗證已核對待決定兩筆和封存一筆的輸出，前一關篩選與載入案例回歸成功。"),
+            (2, "handoff", "第二關交接附件索引。"
+             "延誤資料見 fixtures/impact.json，結果見 reports/impact.txt。"
+             "第一筆顯示延後一天，第二筆沒有原因欄位，封存項目仍未列入，排序與原清單一致。"),
+            (2, "pass", "第二關 PASS " + "b"*40 + "。影響欄和順序均核對。"),
+            (3, "handoff", "第三關交接。清單切換時顯示載入進度。"),
+            (3, "other", "REWORK。切換到空清單時，上一張清單仍然顯示。"),
+            (3, "other", "原因分析。舊資料未清空，測試只驗首次載入。"),
+        ]
+        rows = [self.comment(i, body) for i, (_, _, body) in enumerate(contents, 1)]
+        request = self.discussion(rows)
+        labels = [dict(row, gate=gate, scope="gate", kind=kind, pending=False)
+                  for row, (gate, kind, _) in zip(rows, contents)]
+        return request, rows, dict(request, full_read=True, comments=labels)
+
+    def test_comments_resume(self):
+        request, rows, registration = self.four_gates()
+        self.assertEqual(self.run_gate("register_comments", registration), {"registered": 11})
+        before = self.database().read_bytes()
+        result = self.run_gate("comment_index", request)
+        self.assertEqual(self.database().read_bytes(), before)
+        self.assertEqual(result["read"], [1, 8, 9, 10, 11])
+        self.assertEqual(result["index"][4], [5, len(rows[4]["body"]), "same", "pass"])
+        self.assertNotIn("首頁", str(result))
+        self.assertFalse(self.posts())
+        self.assertEqual(len(self.requests()), 6)
+
+    def test_comments_changes(self):
+        request, rows, registration = self.four_gates()
+        self.run_gate("register_comments", registration)
+        rows[1]["body"] = "改寫為停止，等待裁決。"
+        rows[2]["updated_at"] = "2026-01-02T00:00:00Z"
+        rows.append(self.comment(12, "使用者裁決，先不要交付。"))
+        result = self.run_gate("comment_index", self.discussion(rows))
+        self.assertEqual(result["read"], [1, 2, 3, 8, 9, 10, 11, 12])
+        for i in (1, 2, 11):
+            self.assertEqual(result["index"][i][2:], ["new" if i == 11 else "changed", None])
+        self.assertEqual(self.run_gate("comment_index", request), result)
+
+    def test_comments_invalidation(self):
+        request, rows, registration = self.four_gates()
+        self.run_gate("register_comments", registration)
+        for heads in (["a"*40], ["a"*40, "c"*40], None):
+            result = self.run_gate("comment_index", dict(request, completed=heads))
+            self.assertEqual(result["read"], list(range(1, 12)))
+        self.body = self.body.replace("[x] Gate 2", "[ ] Gate 2")
+        self.remote.write_text(json.dumps([dict(number=41, body=self.body, comments=11)]))
+        self.run_gate("comment_index", request, ok=False)
+        result = self.run_gate("comment_index", dict(request, body=self.body))
+        self.assertEqual(result["read"], list(range(1, 12)))
+
+    def test_comments_only_routine(self):
+        request, rows, registration = self.four_gates()
+        labels = registration["comments"]
+        labels[1]["pending"] = True
+        labels[2]["scope"] = "integration"
+        labels[3]["kind"] = "other"
+        labels[4]["kind"] = "self"
+        labels[7]["kind"] = "self"
+        self.run_gate("register_comments", registration)
+        result = self.run_gate("comment_index", request)
+        self.assertEqual(result["read"], [1, 2, 3, 4, 8, 9, 10, 11])
+
+    def test_comments_registration_requires_full_match(self):
+        request, rows, registration = self.four_gates()
+        for action, payload in [("comment_index", request), ("register_comments", registration)]:
+            self.run_gate(action, dict(payload, role="B"), ok=False)
+        self.assertFalse(self.requests())
+        labels = registration["comments"]
+        for change in [dict(full_read=False), dict(completed=None), dict(completed=["bad"]),
+                       dict(comments=labels[:-1]), dict(comments=list(reversed(labels)))]:
+            self.run_gate("register_comments", dict(registration, **change), ok=False)
+        for field, value in [("gate", True), ("gate", 0), ("id", True), ("kind", "approve"),
+                             ("scope", ""), ("pending", 0), ("updated_at", "stale"),
+                             ("body", "不是全讀時的原文")]:
+            bad = [dict(labels[0], **{field: value})] + labels[1:]
+            self.run_gate("register_comments", dict(registration, comments=bad), ok=False)
+        self.assertFalse(self.database().parent.exists())
+
+    def test_comments_missing(self):
+        request, rows, registration = self.four_gates()
+        self.run_gate("register_comments", registration)
+        for partial in [rows[:-1], rows[1:] + [rows[1]], rows[1:] + [self.comment(12)]]:
+            (self.base / "comments").write_text(json.dumps(partial))
+            self.run_gate("comment_index", request, ok=False)
+        self.discussion(rows[1:])
+        self.run_gate("comment_index", request, ok=False)
+        self.run_gate("register_comments", dict(registration, comments=registration["comments"][1:]),
+                      ok=False)
+
+    def test_comments_unknown_context(self):
+        request, rows, registration = self.four_gates()
+        self.run_gate("register_comments", registration)
+        result = self.run_gate("comment_index", dict(request, completed=None))
+        self.assertEqual(result["index"][4][2:], ["stale", None])
+        self.git("remote", "set-url", "origin", "https://github.com/example/second.git")
+        result = self.run_gate("comment_index", request)
+        self.assertEqual(result["index"][4][2:], ["new", None])
+        self.assertEqual(result["read"], list(range(1, 12)))
+
+    def test_comments_reading_cost(self):
+        request, rows, registration = self.four_gates()
+        fallback = self.run_gate("comment_index", request)
+        receipt = self.run_gate("register_comments", registration)
+        result = self.run_gate("comment_index", request)
+
+        def size(value):
+            return len(json.dumps(value, ensure_ascii=False) + "\n")
+
+        def originals(ids):
+            return sum(size(row) for row in rows if row["id"] in ids)
+
+        full = size(self.body) + originals(range(1, 12))
+        first = full + size(receipt)
+        resume = size(self.body) + size(result) + originals(result["read"])
+        reread = size(self.body) + size(fallback) + originals(fallback["read"])
+        self.assertLess(resume, full)
+        self.assertEqual(reread, full + size(fallback))
+        self.assertEqual(first, full + size({"registered": 11}))
+
+    def test_comments_existing_ledger(self):
+        self.ready()
+        before = self.database().read_bytes()
+        rows = [self.comment(i) for i in range(1, 101)]
+        request = self.discussion(rows)
+        count = len(self.requests())
+        result = self.run_gate("comment_index", request)
+        self.assertEqual(result["read"], list(range(1, 101)))
+        self.assertEqual(len(self.requests())-count, 4)
+        self.assertEqual(self.database().read_bytes(), before)
+
+    def test_comments_unstable_pages(self):
+        rows = [self.comment(i) for i in range(1, 102)]
+        request = self.discussion(rows)
+        rows[100]["id"] = 1
+        self.discussion(rows)
+        self.run_gate("comment_index", request, ok=False)
+        rows[100]["id"] = 101
+        self.discussion(rows)
+        self.gh.write_text(self.gh.read_text().replace(
+            'rows = json.loads((base / "comments").read_text())',
+            'rows = json.loads((base / "comments").read_text())\n'
+            '    issues[0]["body"] = "edited"\n    path.write_text(json.dumps(issues))'))
+        self.run_gate("comment_index", request, ok=False)
+        self.assertFalse(self.database().parent.exists())

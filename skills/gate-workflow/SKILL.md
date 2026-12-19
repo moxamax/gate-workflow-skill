@@ -54,8 +54,9 @@ Agent A 同時是協調者（管理 issue 狀態與接力）與開發者（只�
 專案已有的明確授權執行，缺少時在該操作前才詢問（收尾的 push 會觸發的部署，依
 `references/delivery.md` 在收尾開始前詢問）；已授權的相同範圍不重問。
 
-已有 issue 時，查狀態者及接手的 A 讀取 issue 與留言，找出第一個未勾選的 Gate 及上一個 PASS commit。若使用者
-只要求準備或查詢狀態，回報後停止；若所有 Gate 已勾選，先核對[結果處理](references/results.md)「最終整合驗收」的紀錄。
+已有 issue 時，查狀態者全讀內文與留言。接手或續作的 A 先讀[留言核對](references/comments.md)，
+依它核實最新內文及必讀留言。兩者都要找出第一個未勾選的 Gate 和上一個 PASS 或自驗 commit。
+只要求準備或查詢狀態時，回報這兩項後停止。若所有 Gate 已勾選，先核對[結果處理](references/results.md)「最終整合驗收」的紀錄。
 若同時要求 `implement issue #<編號>`、實作、開始或續作，視為明確開始目前 Gate，直接進入
 下節。A 接手後若沒有未完成 Gate，尚無有效最終 PASS 就接續「最終整合驗收」，已有則進入「交付與結案」。
 
