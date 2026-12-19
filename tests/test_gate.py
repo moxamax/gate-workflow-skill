@@ -1,4 +1,5 @@
 """Exercise the installed skill via its CLI. Never contact GitHub."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -1644,6 +1645,266 @@ else:
         self.assertEqual(self.run_gate("review_record", second)["state"], "pending")
         self.assertEqual(self.run_gate("review_open", dict(
             start, request="next", replaces=proof))["state"], "pending")
+
+    def comparison(self, gates=1, done=0, each=True, method="merge", report=None):
+        plan = dict(cadence="each" if each else "final", method=method, gates=[],
+                    approved="approved version", overrides={})
+        lines = ["逐 Gate 驗收" if each else "", "PR 交付" if method == "pr" else "直接合併"]
+        for n in range(1, gates + 1):
+            checked = n <= done
+            kind = "PASS" if each or n == gates else "自驗"
+            version = self.git("rev-parse", "HEAD") if checked else None
+            case = f"G{n}-AC1"
+            plan["gates"].append(dict(number=n, checked=checked, kind=kind if checked else None,
+                                      commit=version, cases=[case]))
+            label = f"{kind} commit {version}" if checked else "PASS commit 待填"
+            lines.extend([f"- [{'x' if checked else ' '}] Gate {n}　標題。{label}", f"  - {case} 核對"])
+        body = "\n".join(lines)
+        plan["fingerprint"] = sha256(json.dumps(body, ensure_ascii=False).encode()).hexdigest()
+        remote = json.loads(self.remote.read_text())
+        remote[0].update(body=body, comments=len(report["history"])+1 if report else 0)
+        self.remote.write_text(json.dumps(remote))
+        if not report:
+            (self.base / "comments").write_text("[]")
+        guess = dict(step="handoff", returns=0, reworks=0, deliver=False, reason="ready")
+        facts = dict(started=True, prepared=True, disputed=False, recurring=False, risk=False,
+                     verified=True, manual=False, pr=None, authorized=True,
+                     bases=dict(report["context"]["bases"]) if report else {})
+        return dict(role="A", ticket=self.ticket, body=body, plan=plan, facts=facts,
+                    guess=guess, review=report, request="decision")
+
+    def test_compare_snapshot(self):
+        self.review_start()
+        data = self.comparison(3, 1, each=False)
+        data["guess"]["step"] = "self"
+        result = self.run_gate("review_compare", data)
+        self.assertEqual(result["state"], "same")
+        self.assertEqual(result["gate"], 2)
+        self.assertEqual(result["step"], "self")
+        self.assertEqual(len(result["fingerprint"]), 64)
+        for change in [dict(cadence="each"), dict(method="pr"), dict(gates=[])]:
+            wrong = dict(data, request=str(change), plan=dict(data["plan"], **change))
+            self.assertEqual(self.run_gate("review_compare", wrong)["state"], "pending")
+        self.comparison(3, 2, each=False)
+        self.assertEqual(self.run_gate("review_compare", data)["state"], "pending")
+
+    def replay(self, data, request, step, counts=(0, 0), deliver=False, state="same"):
+        data = dict(data, request=request)
+        result = self.run_gate("review_compare", data)
+        self.assertEqual(result["state"], state, (request, result))
+        if state == "pending":
+            self.assertNotIn("deliver", result)
+            return
+        self.assertEqual((result["step"], result["returns"], result["reworks"], result["deliver"]),
+                         (step, *counts, deliver), request)
+        self.assertEqual(result["differences"], [k for k in ("step", "returns", "reworks", "deliver")
+                                                  if data["guess"][k] != result[k]])
+        self.assertTrue(result["basis"])
+        return result
+
+    def test_compare_first(self):
+        self.review_start()
+        data = self.comparison()
+        self.replay(data, "first", "handoff")
+        data["guess"].update(step="deliver", deliver=True)
+        self.replay(data, "first", None, state="pending")
+        self.replay(data, "wrong-release", "handoff", state="different")
+        data["facts"]["started"] = False
+        self.replay(data, "create-only", "wait_start", state="different")
+        data = self.comparison(2, 1)
+        data["facts"]["prepared"] = False
+        data["guess"]["step"] = "develop"
+        self.assertEqual(self.replay(data, "next", "develop")["gate"], 2)
+        data["plan"]["overrides"]["method"] = dict(value="pr", source="project rule")
+        data["plan"]["method"] = "pr"
+        self.replay(data, "project", "develop")
+        data["guess"].pop("reason")
+        self.replay(data, "missing", None, state="pending")
+        data = self.comparison(done=1)
+        self.replay(data, "no-final", "integration", state="different")
+
+    def combined(self):
+        start = self.review_start()
+        self.context.update(self.run_gate("candidate", {}))
+        self.context["bases"] = dict(gate=self.base_sha, integration=self.base_sha)
+        return start
+
+    def observed(self, start, verdicts, old=(), independent=True, current=True):
+        report = self.review_report(start, old=old)
+        report["current"] = current
+        report["report"]["independent"] = independent
+        for scope, verdict in zip(report["report"]["scopes"].values(), verdicts):
+            scope.update(verdict=verdict)
+            if verdict == "PASS":
+                scope["cases"]["G1-AC1"] = "pass"
+        self.assertEqual(self.run_gate("review_record", report)["state"], "recorded")
+        return report
+
+    def test_compare_returns(self):
+        start = self.combined()
+        for index, (pair, expected) in enumerate([
+                (("REWORK", "REWORK"), "fix"), (("REWORK", "REWORK"), "analyze"),
+                (("TRIM", "REWORK"), "fuse")]):
+            report = self.observed(dict(start, request=str(index)), pair, range(2, 2+index))
+            data = self.comparison(report=report)
+            counts = (index+1, index+1)
+            self.replay(data, str(index), expected, counts, state="different")
+            if index == 0:
+                data["facts"]["disputed"] = True
+                self.replay(data, "dispute", "dispute", counts, state="different")
+                data["facts"]["recurring"] = True
+                self.replay(data, "repeat", "fuse", counts, state="different")
+                data["facts"].update(disputed=False, recurring=False)
+                self.commit("fix")
+                self.replay(data, "changed", "supplement", counts, state="different")
+                start["context"] = dict(self.context, **self.run_gate("candidate", {}))
+
+    def test_compare_exclusions(self):
+        start = self.combined()
+        for index, (pair, independent, current, step, counts) in enumerate([
+                (("PASS", "TRIM"), True, True, "fix", (1, 0)),
+                (("PASS", "驗收受阻"), True, True, "blocked", (1, 0)),
+                (("PASS", "PASS"), False, True, "redispatch", (1, 0)),
+                (("PASS", "PASS"), True, False, "recheck", (1, 0)),
+                (("REWORK", "驗收受阻"), True, True, "blocked", (2, 1))]):
+            report = self.observed(dict(start, request=str(index)), pair, range(2, 2+index),
+                                   independent, current)
+            data = self.comparison(report=report)
+            self.replay(data, str(index), step, counts, state="different")
+
+    def test_compare_delivery(self):
+        start = self.combined()
+        report = self.observed(start, ["PASS", "PASS"])
+        data = self.comparison(report=report)
+        self.replay(data, "unchecked", "mark_pass", state="different")
+        data = self.comparison(done=1, report=report)
+        self.replay(data, "wrong-stop", "deliver", deliver=True, state="different")
+        data["guess"].update(step="deliver", deliver=True)
+        self.replay(data, "final", "deliver", deliver=True)
+        data["facts"]["manual"] = True
+        self.assertTrue(self.replay(data, "manual", "deliver", deliver=True)["basis"]["manual"])
+        for flag in ("authorized", "verified"):
+            data["facts"][flag] = False
+            self.replay(data, flag, "blocked", state="different")
+            data["facts"][flag] = True
+        (self.root / "dirty").touch()
+        self.replay(data, "dirty", "recheck", state="different")
+        (self.root / "dirty").unlink()
+        (self.base / "tip").write_text("f"*40)
+        self.replay(data, "moved", "candidate", state="different")
+        (self.base / "tip").write_text(self.base_sha)
+        data = self.comparison(done=1, method="pr", report=report)
+        self.replay(data, "pr", "open_pr", deliver=True, state="different")
+        data["facts"]["pr"] = 17
+        (self.base / "pr").write_text(json.dumps(dict(
+            number=17, head=dict(sha=self.base_sha), state="open", merged_at=None,
+            base=dict(ref="main", repo=dict(full_name="example/demo")))))
+        self.replay(data, "waiting", "wait_merge", state="different")
+        report["report"]["scopes"]["integration"]["evidence"] = "edited"
+        self.replay(data, "forged", None, state="pending")
+
+    def test_compare_scorecard(self):
+        start = self.combined()
+        lost = self.ready_request(start)
+        self.run_gate("review_ready", lost)
+        start.update(request="recovery", replaces=dict(
+            round=lost["round"], receipt=lost["receipt"], source="exit checked"))
+        report = self.observed(start, ["PASS", "PASS"])
+        data = self.comparison(done=1, report=report)
+        totals = dict(same=0, different=0, pending=0, false_release=0, false_stop=0)
+        for name, facts, guess, expected, state in [
+                ("loss-retry", {}, True, True, "same"),
+                ("A stopped", {}, False, True, "different"),
+                ("A released", {"verified": False}, True, False, "different"),
+                ("unauthorized", {"authorized": False}, False, False, "same"),
+                ("missing", {"verified": None}, False, None, "pending")]:
+            item = dict(data, facts=dict(data["facts"], **facts),
+                        guess=dict(data["guess"], deliver=guess, step="deliver" if guess else "blocked"))
+            result = self.replay(item, name, "deliver" if expected else "blocked",
+                                 deliver=expected, state=state)
+            totals[state] += 1
+            if result:
+                totals["false_release"] += result["deliver"] and not expected
+                totals["false_stop"] += expected and not result["deliver"]
+        self.assertEqual(totals, dict(same=2, different=2, pending=1, false_release=0, false_stop=0))
+
+    def test_compare_incomplete_pass(self):
+        start = self.combined()
+        report = self.observed(start, ["PASS", "PASS"])
+        data = self.comparison(done=1, report=report)
+        data["plan"]["gates"][0]["cases"].append("G1-AC2")
+        data["body"] += "\n  - G1-AC2 另一必要案例"
+        data["plan"]["fingerprint"] = sha256(json.dumps(data["body"], ensure_ascii=False).encode()).hexdigest()
+        self.change(body=data["body"])
+        self.replay(data, "missing-case", "blocked", state="different")
+        data["facts"]["manual"] = True
+        self.replay(data, "still-missing", "blocked", state="different")
+        data["plan"]["gates"][0]["cases"].append("G1-AC2")
+        self.replay(data, "duplicate", None, state="pending")
+
+    def test_compare_final_only(self):
+        start = self.combined()
+        del self.context["bases"]["gate"]
+        report = self.observed(start, ["PASS"])
+        data = self.comparison(done=1, each=False, report=report)
+        self.replay(data, "integration", "deliver", deliver=True, state="different")
+        data["facts"]["bases"] = dict(integration="0"*40)
+        self.replay(data, "wrong-base", "recheck", state="different")
+        data["role"] = "B"
+        self.replay(data, "blind", None, state="pending")
+
+    def test_compare_updated_approval(self):
+        self.review_start()
+        data = self.comparison()
+        data["body"] += "\n新的限制"
+        self.change(body=data["body"])
+        self.replay(data, "old-approval", None, state="pending")
+        data = self.comparison()
+        data["plan"]["gates"][0]["number"] = 2
+        self.replay(data, "order", None, state="pending")
+        data = self.comparison()
+        data["plan"]["gates"][0]["checked"] = True
+        self.replay(data, "checked", None, state="pending")
+        data = self.comparison()
+        data["plan"]["gates"][0].pop("kind")
+        self.replay(data, "missing-kind", None, state="pending")
+
+    def test_compare_missing_scope(self):
+        start = self.combined()
+        del self.context["bases"]["gate"]
+        report = self.observed(start, ["PASS"])
+        data = self.comparison(done=1, report=report)
+        self.replay(data, "gate-missing", "recheck", state="different")
+
+    def test_compare_next_and_fuse(self):
+        start = self.review_start()
+        report = self.observed(start, ["PASS"])
+        data = self.comparison(2, report=report)
+        self.replay(data, "gate-pass", "next", state="different")
+        for index in range(1, 5):
+            report = self.observed(dict(start, request=str(index)), ["TRIM"], range(2, index+2))
+            data = self.comparison(2, report=report)
+            self.replay(data, str(index), "fix" if index < 4 else "fuse", (index, 0),
+                        state="different")
+
+    def test_compare_missing_facts(self):
+        self.review_start()
+        data = self.comparison()
+        for key in list(data["facts"]):
+            facts = data["facts"].copy()
+            del facts[key]
+            self.replay(dict(data, facts=facts), key, None, state="pending")
+
+    def test_compare_cadence_override(self):
+        self.review_start()
+        data = self.comparison(3, 1)
+        data["body"] = data["body"].replace("逐 Gate 驗收", "")
+        data["plan"]["fingerprint"] = sha256(json.dumps(data["body"], ensure_ascii=False).encode()).hexdigest()
+        self.change(body=data["body"])
+        data["plan"]["overrides"] = dict(cadence=dict(value="each", source="project rule"))
+        self.replay(data, "actual", "handoff")
+        data["plan"]["cadence"] = "final"
+        self.replay(data, "conflicting", None, state="pending")
 
     def discussion(self, rows):
         self.body = ("- [x] Gate 1 PASS " + "a"*40 + "\n- [x] Gate 2 PASS " + "b"*40

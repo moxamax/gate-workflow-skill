@@ -1238,8 +1238,11 @@ def resource(db, root, repo, action, data):
 
 
 def run(root, action, data, timeout):
-    if action in ("review_open", "review_ready", "review_record"):
+    if action in ("review_open", "review_ready", "review_record", "review_compare"):
         try:
+            if action == "review_compare":
+                import comparison
+                return comparison.run(sys.modules[__name__], root, repository(root), data, timeout)
             import reviews
             return reviews.run(sys.modules[__name__], root, repository(root), action, data, timeout)
         except Exception:
