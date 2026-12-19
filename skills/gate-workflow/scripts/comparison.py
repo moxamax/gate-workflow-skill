@@ -1,7 +1,7 @@
 """Compare A's private assessment against a verified issue snapshot."""
 import re
 
-from reviews import check, history, positive, record, snapshot, validate
+from reviews import check, current_target, history, positive, record, snapshot, validate
 
 
 def policy(g, body, plan, name, labels, default):
@@ -70,6 +70,9 @@ def passing(g, root, repo, data):
         g.git(root, "merge-base", "--is-ancestor", prior["commit"], context["head"])
     if not facts["authorized"]:
         return "blocked"
+    if "merged" in context:
+        check(plan["method"] == "pr" and facts["pr"] in (None, context["pr"]))
+        return "merged"
     if facts["pr"] is not None:
         check(plan["method"] == "pr")
         g.check_pr(repo, context["branch"], facts["pr"], context["head"], None)
@@ -96,11 +99,9 @@ def decision(g, root, repo, data, counts, changed, effect):
     if changed:
         return "supplement"
     if "integration" in context["bases"]:
-        branch = g.read(repo, "")["default_branch"]
-        target = g.read(repo, "commits/" + branch)["sha"]
-        if branch != context["branch"] or target != context["target"]:
+        if not current_target(g, root, repo, context):
             return "candidate"
-        if g.git(root, "merge-tree", "--write-tree", target, context["head"]) != context["tree"]:
+        if g.git(root, "merge-tree", "--write-tree", context["target"], context["head"]) != context["tree"]:
             return "recheck"
     if "REWORK" in verdicts and (counts["reworks"] >= 2 or facts["risk"]):
         return "analyze"
@@ -111,13 +112,14 @@ def decision(g, root, repo, data, counts, changed, effect):
     return passing(g, root, repo, data)
 
 
-def run(g, root, repo, data, timeout):
-    ticket, plan, guess = data["ticket"], data["plan"], data["guess"]
+def run(g, root, repo, data, timeout, *, formal=False):
+    ticket, plan, guess = data["ticket"], data["plan"], data.get("guess")
     check(data["role"] == "A")
-    g.text(guess["reason"])
-    g.text(guess["step"])
-    check(type(guess["deliver"]) is bool and all(type(guess[k]) is int and guess[k] >= 0
-                                                for k in ("returns", "reworks")))
+    if not formal:
+        g.text(guess["reason"])
+        g.text(guess["step"])
+        check(type(guess["deliver"]) is bool and all(type(guess[k]) is int and guess[k] >= 0
+                                                    for k in ("returns", "reworks")))
     body = g.text(data["body"])
     gate = verify_plan(g, body, plan)
     fingerprint = g.digest(body)
@@ -126,11 +128,12 @@ def run(g, root, repo, data, timeout):
     key = g.digest([ticket, g.text(data["request"])])
     proof = g.digest(data)
     with history(g, root, repo, data, timeout) as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS comparisons (
-            request TEXT PRIMARY KEY, body TEXT, plan TEXT, guess TEXT, proof TEXT)""")
-        db.execute("INSERT OR IGNORE INTO comparisons VALUES (?,?,?,?,?)",
-                   (key, fingerprint, g.digest(plan), g.digest(guess), proof))
-        check(db.execute("SELECT proof FROM comparisons WHERE request=?", (key,)).fetchone()[0] == proof)
+        if not formal:
+            db.execute("""CREATE TABLE IF NOT EXISTS comparisons (
+                request TEXT PRIMARY KEY, body TEXT, plan TEXT, guess TEXT, proof TEXT)""")
+            db.execute("INSERT OR IGNORE INTO comparisons VALUES (?,?,?,?,?)",
+                       (key, fingerprint, g.digest(plan), g.digest(guess), proof))
+            check(db.execute("SELECT proof FROM comparisons WHERE request=?", (key,)).fetchone()[0] == proof)
         before = snapshot(db, issue)
     rows = g.comments(repo, dict(data, issue=ticket["issue"]))
     review = data["review"]
@@ -169,6 +172,8 @@ def run(g, root, repo, data, timeout):
     else:
         step = decision(g, root, repo, data, counts, changed, row["effect"])
     result = dict(step=step, deliver=step in ("deliver", "open_pr"), **counts)
+    if formal:
+        return result
     differences = [k for k in ("step", "returns", "reworks", "deliver") if guess[k] != result[k]]
     basis = dict(cadence=plan["cadence"], method=plan["method"], completed=complete,
                  manual=facts["manual"], started=facts["started"], prepared=facts["prepared"],

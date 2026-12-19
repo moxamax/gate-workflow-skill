@@ -1,6 +1,6 @@
 # A 本機比對驗收回合
 
-只供 A 私下比對。GitHub issue 仍是唯一正式進度。按[開發流程](development.md)派送、
+只供 A 私下核對。flow 2 的[交付](delivery.md)須有可回讀的有效回合，缺失不能交付。GitHub issue 仍是唯一正式進度。按[開發流程](development.md)派送、
 [結果處理](results.md)核實和留言，再依[退件規則](rework.md)接續。
 下列三個動作不派工、不寫 GitHub、不放行。不把資料帶入 B 的 prompt、留言或提交。
 比對工具缺失、失敗、回傳 pending 或結果不明，只在本機標「待核對」，不推定為零，

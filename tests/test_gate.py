@@ -563,6 +563,7 @@ class GateTest(unittest.TestCase):
         return data
 
     def test_parallel_ready(self):
+        current, self.cli = self.cli, self.previous_cli()
         data = self.parallel()
         self.assertEqual(self.run_gate("next", data)["issue"], 41)
         first = self.run_gate("dispatch", self.first)["ticket"]
@@ -571,6 +572,10 @@ class GateTest(unittest.TestCase):
         for ticket in (last, first):
             worker = dict(ticket=ticket, worker=str(ticket["issue"]), source="runtime")
             self.assertTrue(self.run_gate("claim", dict(worker, targets=self.targets))["begin"])
+        self.cli = current
+        for ticket in (last, first):
+            worker = dict(ticket=ticket, worker=str(ticket["issue"]), source="runtime")
+            self.assertFalse(self.run_gate("claim", dict(worker, targets=self.targets))["begin"])
             items = json.loads(self.remote.read_text())
             item = items[ticket["ordinal"]-1]
             item.update(body="PASS " + item["body"], state="closed")
@@ -603,8 +608,8 @@ class GateTest(unittest.TestCase):
         self.assertFalse(self.run_gate("direct", dict(request, worker="two"))["begin"])
         self.remote.write_text(json.dumps([dict(issue, state="closed")]))
         result = self.run_gate("deliver", dict(ticket=ticket, source="done", worker="one",
-                               result="closed", head=self.base_sha, merge=self.base_sha))
-        self.assertEqual(result["state"], "delivered")
+                               result="closed", head=self.base_sha, merge=self.base_sha), ok=False)
+        self.assertEqual(result["stop"], "missing_landing")
         self.assertFalse(self.posts())
 
 
@@ -648,6 +653,95 @@ class GateTest(unittest.TestCase):
                                       source="checked"), ok=False)
         self.assertEqual(self.run_gate("next", data)["action"], "wait")
 
+
+    def previous_cli(self):
+        previous = self.cli.with_name("before_delivery_checks.py")
+        previous.write_bytes(subprocess.check_output([
+            "git", "-C", str(SKILL), "show",
+            "149e4302ed411a6a389401427f9b8bb40553c00b:skills/gate-workflow/scripts/gate.py"]))
+        return previous
+
+    def final_review(self, method="merge"):
+        self.start_main()
+        self.remote.write_text(json.dumps([dict(number=41, title="old", body="test", state="open")]))
+        draft = self.start_draft()
+        self.targets = dict(roles=draft["roles"], families=draft["families"])
+        result = self.run_gate("direct", dict(targets=self.targets, issue=41, reply="go",
+                                              source="checked", worker="41"))
+        self.assertEqual(result["flow"], 2)
+        self.ticket = result["ticket"]
+        self.main = self.root
+        self.root = self.topic("reviewed", {"file": "change"})
+        self.context = dict(issue=41, gate=1, worktree=str(self.root), handoff=1,
+                            bases=dict(gate=self.base_sha, integration=self.base_sha),
+                            **self.run_gate("candidate", {}))
+        start = dict(role="A", ticket=self.ticket, request="one", context=self.context,
+                     handoff=self.comment(1))
+        report = self.observed(start, ["PASS", "PASS"])
+        data = self.comparison(done=1, method=method, report=report)
+        data.pop("guess")
+        data["checked_comments"] = [report["handoff"], report["comment"]]
+        return data
+
+    def test_final_pass(self):
+        data = self.final_review()
+        req = self.landing(41, self.root)
+        self.run_gate("land", req, ok=False)
+        for flag in ("verified", "authorized"):
+            self.run_gate("seal_pass", dict(data, facts=dict(data["facts"], **{flag: False})), ok=False)
+        self.assertEqual(self.run_gate("seal_pass", data)["state"], "sealed")
+        rows = data["checked_comments"]
+        self.update_first(comments=3)
+        (self.base/"comments").write_text(json.dumps(rows+[self.comment(3)]))
+        self.run_gate("land", req, ok=False)
+        self.update_first(comments=2)
+        (self.base/"comments").write_text(json.dumps([rows[0], self.comment(2, "edited")]))
+        self.run_gate("land", req, ok=False)
+        (self.base/"comments").write_text(json.dumps(rows))
+        self.assertTrue(self.run_gate("land", req)["run"])
+        self.assertFalse(self.run_gate("land", req)["run"])
+
+    def test_missing_flow_records(self):
+        import sqlite3
+        data = self.final_review()
+        self.run_gate("seal_pass", data)
+        request = self.landing(41, self.root)
+        database = self.main / ".git/gate-workflow/operations.sqlite3"
+        database.with_name("reviews.sqlite3").unlink()
+        self.run_gate("land", request, ok=False)
+        with sqlite3.connect(database) as db:
+            db.execute("UPDATE jobs SET flow=NULL")
+        self.run_gate("lookup", dict(issue=41), ok=False)
+        self.run_gate("land", request, ok=False)
+        self.publish("github", dict(action="pr", head="reviewed", base="main", title="t", body="b"))
+        self.assertFalse(self.posts())
+        database.unlink()
+        self.publish("github", dict(action="pr", head="reviewed", base="main", title="t", body="b"))
+        self.assertFalse(self.posts())
+
+    def test_flow_upgrade(self):
+        current, self.cli = self.cli, self.previous_cli()
+        self.parallel()
+        for issue in (41, 43):
+            ticket = self.run_gate("dispatch", dict(self.first, issue=issue))["ticket"]
+            claim = dict(ticket=ticket, targets=self.targets, worker=str(issue), source="test")
+            if issue == 41:
+                self.run_gate("claim", claim)
+        self.cli = current
+        self.assertEqual(self.run_gate("claim", claim)["flow"], 2)
+        self.assertEqual(self.run_gate("lookup", dict(issue=41))["flow"], 1)
+        for issue, flow in [(41, 1), (43, 2)]:
+            ticket = self.run_gate("lookup", dict(issue=issue))["ticket"]
+            self.run_gate("receipt", dict(ticket=ticket, worker=str(issue), source="end",
+                                          state="ended_unavailable", check=self.exit_check()))
+            result = self.run_gate("resume", dict(ticket=ticket, targets=self.targets,
+                                                  worker="new"+str(issue), source="again"))
+            self.assertEqual(result["flow"], flow)
+            topic = self.topic("topic"+str(issue), {"file": "change"})
+            req = self.landing(issue, topic)
+            req["worker"] = "new"+str(issue)
+            if flow == 2:
+                self.run_gate("land", req, root=topic, ok=False)
 
     def test_upgrade_ledger(self):
         current = self.cli
@@ -859,7 +953,9 @@ class GateTest(unittest.TestCase):
                     review=self.run_gate("candidate", {}, root=topic))
 
     def test_landing_order(self):
+        current, self.cli = self.cli, self.previous_cli()
         self.two_jobs()
+        self.cli = current
         first = self.topic("first", {"a": "one"})
         other = self.topic("other", {"b": "two"})
         a, b = self.landing(41, first), self.landing(43, other)
@@ -884,7 +980,9 @@ class GateTest(unittest.TestCase):
 
 
     def test_landing_stale(self):
+        current, self.cli = self.cli, self.previous_cli()
         self.two_jobs()
+        self.cli = current
         folder = self.topic("task", {"a": "one"})
         old = self.landing(41, folder)
         new = self.save_files(self.root, {"b": "two"})
@@ -896,16 +994,8 @@ class GateTest(unittest.TestCase):
         self.assertTrue(self.run_gate("land", dict(update, source="review-2"), root=folder)["run"])
 
 
-    def push_fixture(self):
-        self.start_main()
+    def fake_push(self):
         self.git("config", "gateworkflow.incrementalRepo", "example/demo")
-        self.remote.write_text(json.dumps([dict(number=i, title="legacy", body="test", state="open")
-                                           for i in [1, 2, 3]]))
-        draft = self.start_draft()
-        self.request = dict(reply="go", source="test",
-                            targets=dict(roles=draft["roles"], families=draft["families"]))
-        for i in (1, 2):
-            self.run_gate("direct", dict(self.request, issue=i, worker=str(i)))
         self.gh.write_text(self.gh.read_text().replace(
             'result = {"default_branch": "main"}',
             'result = {"default_branch": "main", "full_name": "example/demo"}').replace(
@@ -923,11 +1013,197 @@ if "push" in sys.argv:
         (d/"tip").write_text(sys.argv[-1].split(":")[0])
     sys.exit(1)
 if "ls-remote" in sys.argv:
-    print((d/"tip").read_text()+"\\trefs/heads/main")
+    print((d/"tip").read_text()+"\\t"+sys.argv[-1])
 else:
     os.execv(REAL, ["git", *sys.argv[1:]])
 """.replace("REAL", repr(real)))
         shim.chmod(0o700)
+
+    def start_delivery(self):
+        data = self.final_review()
+        self.fake_push()
+        self.a = self.landing(41, self.root)
+        self.run_gate("seal_pass", data)
+        self.run_gate("land", self.a)
+        self.one, self.root = self.root, self.main
+        self.git("merge", "--ff-only", "reviewed")
+        return data
+
+    def publish(self, action, data, ok=False, root=None):
+        proc = subprocess.run([sys.executable, "-B", self.cli.with_name("privacy.py"),
+                               "--root", root or self.root, action], cwd=self.base, env=self.env,
+                              input=json.dumps(data), text=True, capture_output=True)
+        self.assertEqual(proc.returncode == 0, ok, proc.stdout+proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_merged_target_review(self):
+        data = self.final_review("pr")
+        self.run_gate("seal_pass", data)
+        head = self.context["head"]
+        target = self.save_files(self.main, {"extra": "target moved"})
+        self.git("-C", str(self.main), "-c", "user.name=Tester", "-c", "user.email=test@example.invalid",
+                 "merge", "-q", "--no-ff", "reviewed", "-m", "merge")
+        merged = self.git("-C", str(self.main), "rev-parse", "HEAD")
+        (self.base/"tip").write_text(merged)
+        pr = dict(number=17, state="closed", merged_at="now", merge_commit_sha=merged,
+                  head=dict(ref="reviewed", sha=head, repo=dict(full_name="example/demo")),
+                  base=dict(ref="main", repo=dict(full_name="example/demo")))
+        (self.base/"pr").write_text(json.dumps(pr))
+        req = dict(self.landing(41, self.root), pr=17, merge=merged)
+        req["review"] = {k:self.context[k] for k in ("head", "tree", "target", "branch")}
+        self.run_gate("land", req, ok=False)
+        tree = self.git("rev-parse", merged+"^{tree}")
+        context = dict(self.context, target=target, tree=tree, merged=merged, pr=17)
+        start = dict(role="A", ticket=self.ticket, context=context, handoff=self.comment(1), request="actual")
+        report = self.observed(start, ["PASS", "PASS"], old=[2])
+        update = self.comparison(done=1, method="pr", report=report)
+        update.pop("guess")
+        update["checked_comments"] = data["checked_comments"]+[report["comment"]]
+        self.run_gate("seal_pass", update)
+        req["review"].update(tree=tree, target=target)
+        self.assertTrue(self.run_gate("land", req)["run"])
+
+    def test_bound_pr(self):
+        data = self.final_review("pr")
+        self.fake_push()
+        head = self.context["head"]
+        self.gh.write_text(self.gh.read_text().replace(
+            "if payload:", """if endpoint.endswith("/pulls") or "PATCH" in args:
+    result = json.loads((base / "pr").read_text())
+elif payload:"""))
+        self.gh.write_text(self.gh.read_text().replace(
+            'elif "/commits/" in endpoint:', 'elif endpoint.endswith("/commits/reviewed"): result = {"sha": "'+head+'"}\nelif "/commits/" in endpoint:'))
+        pr = dict(number=17, state="open", merged_at=None,
+                  head=dict(ref="reviewed", sha=head, repo=dict(full_name="example/demo")),
+                  base=dict(ref="main", repo=dict(full_name="example/demo")))
+        (self.base/"pr").write_text(json.dumps(pr))
+        create = dict(action="pr", head="reviewed", base="main", title="Test", body="Ready")
+        edit = dict(action="edit-pr", number=17, title="Updated")
+        self.run_gate("bind_work", dict(role="A", ticket=self.ticket))
+        push = dict(head=head, branch="reviewed")
+        self.publish("push", push)
+        self.assertFalse((self.base/"pushes").exists())
+        self.publish("github", create, root=self.main)
+        self.publish("github", edit, root=self.main)
+        self.assertFalse(any("PATCH" in a or "POST" in a for a, _ in self.requests()))
+        self.run_gate("seal_pass", data)
+        (self.base/"fail").touch()
+        self.publish("push", push)
+        self.assertEqual(len((self.base/"pushes").read_text().splitlines()), 1)
+        self.publish("github", create, ok=True)
+        self.publish("github", edit, ok=True, root=self.main)
+        pending = dict(ticket=self.ticket, worker="41", source="checked", result="waiting_pr",
+                       head=head, pr=17)
+        self.run_gate("deliver", pending, root=self.main)
+        (self.base/"tip").write_text("b"*40)
+        self.publish("github", edit)
+        self.publish("push", push)
+        self.assertEqual(len((self.base/"pushes").read_text().splitlines()), 1)
+        pr.update(merged_at="now", state="closed", merge_commit_sha=head)
+        (self.base/"pr").write_text(json.dumps(pr))
+        self.git("-C", str(self.main), "merge", "--ff-only", "reviewed")
+        tip = self.save_files(self.main, {"later": "unrelated"})
+        (self.base/"tip").write_text(tip)
+        req = dict(self.landing(41, self.root), pr=17, merge=head)
+        req["review"] = {k:self.context[k] for k in ("head", "tree", "target", "branch")}
+        self.assertTrue(self.run_gate("land", req)["run"])
+        self.run_gate("reconcile", req)
+        self.update_first(state="closed")
+        self.run_gate("deliver", dict(pending, result="closed", merge=head), root=self.main)
+
+    def test_waiting_pass_replaced(self):
+        self.start_main()
+        current, self.cli = self.cli, self.previous_cli()
+        self.remote.write_text(json.dumps([dict(number=7, title="old", body="old", state="open")]))
+        draft = self.start_draft()
+        targets = dict(roles=draft["roles"], families=draft["families"])
+        self.run_gate("direct", dict(issue=7, reply="go", source="s", targets=targets, worker="7"))
+        self.cli = current
+        data = self.final_review()
+        self.run_gate("seal_pass", data)
+        older = self.topic("older", {"older": "legacy"})
+        owner = self.landing(7, older)
+        self.assertTrue(self.run_gate("land", owner, root=older)["run"])
+        request = self.landing(41, self.root)
+        self.assertEqual(self.run_gate("land", request)["state"], "waiting")
+        start = dict(role="A", ticket=self.ticket, request="replacement", context=self.context,
+                     handoff=data["review"]["handoff"])
+        self.run_gate("review_open", start)
+        self.run_gate("land", request, ok=False)
+        proof = dict(attempt=None, exited=True, failed="withdrawn before merge")
+        self.assertEqual(self.run_gate("withdraw_land", dict(request=request, proof=proof))["state"], "stale")
+        self.assertFalse(self.run_gate("land", owner, root=older)["run"])
+
+    def test_superseded_retry(self):
+        data = self.start_delivery()
+        (self.base/"fail").touch()
+        self.interrupted_push()
+        step = self.run_gate("land", self.a, root=self.one)
+        proof = dict(attempt=step["attempt"], exited=True, failed="rejected", verified="tests")
+        retry = dict(request=self.a, proof=proof)
+        start = dict(role="A", ticket=self.ticket, request="replacement", context=self.context,
+                     handoff=data["review"]["handoff"])
+        self.assertEqual(self.run_gate("review_open", start, root=self.one)["state"], "opened")
+        self.run_gate("retry_push", retry, root=self.one, ok=False)
+        self.interrupted_push()
+        self.assertEqual(len((self.base/"pushes").read_text().splitlines()), 1)
+        self.git("branch", "-m", "preserved")
+        self.git("switch", "-q", "-c", "main", self.base_sha)
+        self.assertEqual(self.run_gate("withdraw_land", retry, root=self.one)["state"], "stale")
+        self.run_gate("land", dict(self.a, wait="new", source="copied"), root=self.one, ok=False)
+
+    def test_retry_sealed_push(self):
+        data = self.start_delivery()
+        self.update_first(comments=3)
+        self.interrupted_push()
+        self.assertFalse((self.base/"pushes").exists())
+        self.update_first(comments=2)
+        (self.base/"fail").touch()
+        self.interrupted_push()
+        status = self.run_gate("land", self.a, root=self.one)
+        proof = dict(attempt=status["attempt"], exited=True, failed="confirmed rejection")
+        retry = dict(request=self.a, proof=proof)
+        self.run_gate("retry_push", retry, root=self.one, ok=False)
+        proof["verified"] = "checks repeated"
+        self.assertTrue(self.run_gate("retry_push", retry, root=self.one)["run"])
+        self.interrupted_push()
+        proof["attempt"] = self.run_gate("land", self.a, root=self.one)["attempt"]
+        self.run_gate("retry_push", retry, root=self.one, ok=False)
+        self.assertEqual(len((self.base/"pushes").read_text().splitlines()), 2)
+
+    def test_delivered_after_cleanup(self):
+        data = self.start_delivery()
+        self.interrupted_push()
+        self.interrupted_push()
+        self.assertEqual(len((self.base/"pushes").read_text().splitlines()), 1)
+        self.run_gate("reconcile", self.a, root=self.one)
+        self.git("worktree", "remove", str(self.one))
+        self.update_first(state="closed")
+        head = self.a["review"]["head"]
+        done = dict(ticket=self.ticket, worker="41", result="closed", source="done", head=head, merge=head)
+        self.update_first(comments=3)
+        self.run_gate("deliver", done, ok=False)
+        checked = data["checked_comments"]+[self.comment(3, "cleanup done")]
+        (self.base/"comments").write_text(json.dumps(checked))
+        ack = dict(role="A", ticket=self.ticket, source="verified unrelated", checked_comments=checked,
+                   round=data["review"]["round"])
+        self.run_gate("ack_comments", dict(ack, round="other"), ok=False)
+        self.run_gate("ack_comments", ack)
+        self.assertEqual(self.run_gate("deliver", done)["state"], "delivered")
+
+    def push_fixture(self):
+        current, self.cli = self.cli, self.previous_cli()
+        self.start_main()
+        self.git("config", "gateworkflow.incrementalRepo", "example/demo")
+        self.remote.write_text(json.dumps([dict(number=i, title="legacy", body="test", state="open")
+                                           for i in [1, 2, 3]]))
+        draft = self.start_draft()
+        self.request = dict(reply="go", source="test",
+                            targets=dict(roles=draft["roles"], families=draft["families"]))
+        for i in (1, 2):
+            self.run_gate("direct", dict(self.request, issue=i, worker=str(i)))
+        self.fake_push()
+        self.cli = current
         self.one = self.topic("one", {"one": "approved"})
         self.two = self.topic("two", {"two": "other"})
         self.a, self.b = self.landing(1, self.one), self.landing(2, self.two)
@@ -1029,11 +1305,13 @@ else:
 
 
     def test_landing_pr(self):
+        current, self.cli = self.cli, self.previous_cli()
         self.start_main()
         info = self.prepared()
         ticket = self.run_gate("dispatch", info)["ticket"]
         worker = dict(ticket=ticket, worker="41", source="ready")
         self.run_gate("claim", dict(worker, targets=self.targets))
+        self.cli = current
         folder = self.topic("pr-task", {"pr": "reviewed"})
         data = self.landing(41, folder)
         head = data["review"]["head"]
@@ -1056,7 +1334,9 @@ else:
 
 
     def test_landing_remote_advance(self):
+        current, self.cli = self.cli, self.previous_cli()
         self.two_jobs()
+        self.cli = current
         folder = self.topic("task", {"a": "one"})
         old = self.landing(41, folder)
         external = self.topic("remote-change", {"b": "two"})
@@ -1113,7 +1393,9 @@ else:
         self.run_gate("acquire", mixed, ok=False)
 
     def test_resumed_watch(self):
+        current, self.cli = self.cli, self.previous_cli()
         self.two_jobs()
+        self.cli = current
         ticket = self.run_gate("lookup", dict(issue=41))["ticket"]
         watch = dict(ticket=ticket, session="waiting", wait="watch")
         self.run_gate("watch", watch)
@@ -1262,10 +1544,14 @@ else:
         return self.git("rev-parse", "HEAD")
 
     def worked(self, method="merge"):
+        current = self.cli
+        if current.name == "gate.py":
+            self.cli = self.previous_cli()
         self.built(method)
         ticket = self.run_gate("dispatch", self.first)["ticket"]
         self.worker = dict(ticket=ticket, worker="first-worker", source="runtime")
         self.run_gate("claim", dict(self.worker, targets=self.targets))
+        self.cli = current
         self.git("switch", "-q", "-c", "work")
         self.head = self.commit("result")
         self.git("switch", "-q", "main")
@@ -1282,12 +1568,14 @@ else:
         self.remote.write_text(json.dumps(issues))
 
     def single_report(self):
+        current, self.cli = self.cli, self.previous_cli()
         self.start_main()
         data = self.prepared()
         self.data = dict(plan=data["plan"])
         ticket = self.run_gate("dispatch", data)["ticket"]
         worker = dict(ticket=ticket, worker="original", source="runtime")
         self.run_gate("claim", dict(worker, targets=self.targets))
+        self.cli = current
         head = self.commit("result")
         (self.base/"tip").write_text(head)
         return dict(worker, result="closed", head=head, merge=head)
@@ -1422,8 +1710,8 @@ else:
         head = self.commit("second")
         (self.base / "tip").write_text(head)
         self.run_gate("deliver", dict(ticket=ticket, worker="worker-2", source="closed-2",
-                                     result="closed", head=head, merge=head))
-        self.assertEqual(self.run_gate("next", self.data)["action"], "complete")
+                                     result="closed", head=head, merge=head), ok=False)
+        self.assertEqual(self.run_gate("next", self.data)["action"], "wait")
         self.assertEqual(len(self.posts()), 2)
 
     def test_mixed(self):
@@ -1544,7 +1832,11 @@ else:
 
     def test_review_concurrent(self):
         from concurrent.futures import ThreadPoolExecutor
-        first = self.review_report(self.review_start())
+        # Exercise a pre-upgrade landing while the upgraded CLI reads review history.
+        current, self.cli = self.cli, self.previous_cli()
+        start = self.review_start()
+        self.cli = current
+        first = self.review_report(start)
         topic = self.topic("other-issue", {"a": "one"})
         land = self.landing(43, topic)
         resource = self.resource_step(43, "A", "parallel", "database")
@@ -1611,7 +1903,7 @@ else:
         original = self.run_gate("lookup", dict(issue=41))
         self.cli = current
         self.assertEqual(self.run_gate("review_open", start)["state"], "opened")
-        self.assertEqual(self.run_gate("lookup", dict(issue=41)), original)
+        self.assertEqual(self.run_gate("lookup", dict(issue=41)), dict(original, flow=1))
         self.assertFalse(self.run_gate("dispatch", self.first)["send"])
 
     def test_review_redispatch(self):

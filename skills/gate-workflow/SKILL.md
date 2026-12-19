@@ -113,4 +113,4 @@ A 先核對接手與授權，續作先依[結果處理](references/results.md)�
 處理本 issue 的 push、合併、PR 或 worktree／branch 清理時，先讀
 [references/delivery.md](references/delivery.md)，依其核對與授權規則執行；只有最終整合
 PASS 紀錄完成後才交付，在此之前收到這類要求時，說明最終 PASS 尚未成立。最終 PASS 紀錄
-完成後直接依它收尾。
+完成後直接依它收尾。flow 2 另須先完成同檔「核對交付依據」，缺少有效紀錄時停止交付。

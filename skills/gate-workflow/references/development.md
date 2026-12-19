@@ -25,6 +25,11 @@ Agent A 的對話／terminal 可以留在原 worktree；實作、驗證、stage 
 授權內。Gate 開發期間，主要 worktree 保持在預設 branch 且不承接本 Gate 的修改。若無法確認
 或指定正確的操作目標，在修改檔案前停止並回報。
 
+flow 2 在核對 issue worktree 後、開發前，從該根目錄執行
+`python3 -B "$skill/scripts/gate.py" --root "$root" bind_work < "$request"`。
+私有 JSON 放 role 為 A 和完整 ticket。只接受 bound。首次固定 repo、工作區與 issue 分支，
+重送及續作不得另綁。每次驗收都依[回合](reviews.md)留存資料，交付時要核對最後有效回合。
+
 開始驗證前，A 和 B 都先讀[共用測試資源](resources.md)，隔離各單環境。
 使用共用資源前一次取得該步全部名額，用完釋放並通知。等待時保留原工作。
 指定既有 B 時，A 在操作該對話前也要先取得 reviewer 名額。

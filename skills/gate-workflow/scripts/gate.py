@@ -151,6 +151,8 @@ def ledger(root, wait):
             except BlockingIOError:
                 require(time.monotonic() < deadline, "busy")
                 time.sleep(0.1)
+        require((directory / "operations.sqlite3").exists() or not (directory / "bound-v2").exists(),
+                "missing_ledger")
         with closing(sqlite3.connect(directory / "operations.sqlite3")) as db:
             db.row_factory = sqlite3.Row
             db.execute("""CREATE TABLE IF NOT EXISTS plans (
@@ -181,6 +183,22 @@ def ledger(root, wait):
                 seq INTEGER PRIMARY KEY, wait TEXT UNIQUE, token TEXT, request TEXT,
                 session TEXT, source TEXT, checkout TEXT, branch TEXT, target TEXT, head TEXT, tree TEXT,
                 state TEXT, result TEXT, attempt TEXT)""")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                require(not (directory / "bound-v2").exists(), "missing_version")
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("ALTER TABLE jobs ADD COLUMN flow INTEGER")
+                    db.execute("UPDATE jobs SET flow=1 WHERE claimed=1")
+                    for field in ("checkout TEXT", "topic TEXT", "seal TEXT", "pull INTEGER"):
+                        db.execute("ALTER TABLE jobs ADD COLUMN " + field)
+                    db.execute("ALTER TABLE landings ADD COLUMN proof TEXT")
+                    db.execute("ALTER TABLE landings ADD COLUMN retried INTEGER DEFAULT 0")
+                    db.execute("PRAGMA user_version=2")
+            else:
+                require(version == 2, "unknown_schema")
+            require(not db.execute("SELECT 1 FROM jobs WHERE claimed=1 AND (flow IS NULL OR flow NOT IN (1,2))").fetchone(),
+                    "unknown_flow")
             yield db, lock
 
 
@@ -415,7 +433,11 @@ def progress(db, link, row, *, send=False, begin=False):
         required = dependencies(db, link) if link["plan"] else []
         if required:
             ticket["requires"] = required
-    return dict(state=row["state"] if row else "idle", ticket=ticket, send=send, begin=begin)
+    result = dict(state=row["state"] if row else "idle", ticket=ticket, send=send, begin=begin)
+    if row and row["claimed"]:
+        require(row["flow"] in (1, 2), "unknown_flow")
+        result["flow"] = row["flow"]
+    return result
 
 
 def target_types(data):
@@ -495,6 +517,7 @@ def check_pr(repo, branch, number, head, merged):
     else:
         require(pr["state"] == "closed" and pr["merged_at"]
                 and pr["merge_commit_sha"] == merged, "not_merged")
+    return pr
 
 
 def verify_delivery(root, main, link, head, merged, pr):
@@ -573,6 +596,16 @@ def deliver(db, root, repo, data):
     if landing_row:
         require(landing_row["state"] == "synced" and head == landing_row["head"]
                 and (pr or data.get("merge") == landing_row["result"]), "unconfirmed_delivery")
+    if row["flow"] == 2:
+        if data["result"] == "waiting_pr":
+            review = confirm_pass(root, row, "pr", live=True)["review"]
+            require(review["head"] == head, "wrong_head")
+            check_pull(row, review, pr)
+        else:
+            review = verify_landing(root, row, landing_row, "pr" if pr else "merge")["review"]
+            if pr:
+                check_pull(row, review, pr, data["merge"])
+                require(git(root, "rev-parse", data["merge"]+"^{tree}") == review["tree"], "wrong_tree")
     main = batch_gate(db, root, link, delivery=True)
     if row["state"] == "waiting_pr":
         earlier = db.execute("SELECT * FROM deliveries WHERE token=?", (row["token"],)).fetchone()
@@ -588,6 +621,8 @@ def deliver(db, root, repo, data):
         verify_delivery(root, main, link, head, merged, pr)
         state = "delivered"
     with db:
+        if pr and row["flow"] == 2:
+            db.execute("UPDATE jobs SET pull=? WHERE token=?", (pr, row["token"]))
         db.execute("INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?,?)",
                    (row["token"], head, merged, pr, source))
         db.execute("UPDATE jobs SET state=? WHERE token=?", (state, row["token"]))
@@ -719,10 +754,14 @@ def dispatch(db, root, repo, action, data):
             db.execute("INSERT INTO bindings VALUES (?, ?, NULL, NULL, ?)",
                        (repo, number, link["content"]))
         db.execute("""INSERT INTO jobs(repo,issue,token,targets,source,approval,state,
-                   claimed,worker,receipt,previous) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                   claimed,worker,receipt,previous,flow) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (repo, number, uuid.uuid4().hex, digest(targets), source, reply,
                     "claimed" if direct else "pending", direct or continuing, worker,
-                    source if direct else None, prior["token"] if prior else None))
+                    source if direct else None, prior["token"] if prior else None,
+                    prior["flow"] if continuing else 2 if direct else None))
+        if continuing:
+            db.execute("UPDATE jobs SET checkout=?,topic=?,pull=? WHERE previous=?",
+                       (prior["checkout"], prior["topic"], prior["pull"], prior["token"]))
         if resume:
             db.execute("UPDATE resources SET token=? WHERE token=? AND state='watching'",
                        (job(db, repo, number)["token"], prior["token"]))
@@ -796,7 +835,7 @@ def receive(db, root, repo, action, data):
     with db:
         db.execute("BEGIN IMMEDIATE")
         require(job(db, repo, link["issue"]) == row, "stale_dispatch")
-        db.execute("UPDATE jobs SET state='claimed', claimed=1, worker=?, receipt=? WHERE token=?",
+        db.execute("UPDATE jobs SET state='claimed', claimed=1, flow=COALESCE(flow,2), worker=?, receipt=? WHERE token=?",
                    (worker, source, row["token"]))
     return progress(db, link, job(db, repo, link["issue"]), begin=True)
 
@@ -990,21 +1029,196 @@ def pending_item(db, plan):
     return None
 
 
+def bind_work(db, root, repo, data):
+    ticket = data["ticket"]
+    link = binding(db, repo, ticket["issue"])
+    row = job(db, repo, ticket["issue"])
+    require(row and row["state"] in ("claimed", "waiting_pr") and row["flow"] == 2
+            and data["role"] == "A" and ticket == progress(db, link, row)["ticket"], "wrong_attempt")
+    checkout = str(root.resolve())
+    topic = git(root, "symbolic-ref", "--short", "HEAD")
+    require(root.resolve() != primary(root, repo).resolve()
+            and topic != read(repo, "")["default_branch"], "wrong_checkout")
+    common = root / git(root, "rev-parse", "--git-common-dir")
+    (common / "gate-workflow/bound-v2").touch(mode=0o600, exist_ok=True)
+    if row["checkout"]:
+        require((row["checkout"], row["topic"]) == (checkout, topic), "changed_checkout")
+    else:
+        require(not db.execute("""SELECT 1 FROM jobs WHERE state IN ('claimed','waiting_pr','ready','pending')
+                                  AND (checkout=? OR topic=?)""", (checkout, topic)).fetchone(), "already_bound")
+        with db:
+            db.execute("UPDATE jobs SET checkout=?,topic=? WHERE token=?", (checkout, topic, row["token"]))
+    return dict(state="bound")
+
+
+def discussion_proof(repo, issue, body):
+    rows = comments(repo, dict(role="A", issue=issue, body=body))
+    return digest(rows)
+
+
+def rounds_proof(root, repo, issue):
+    import reviews
+    path = root / git(root, "rev-parse", "--git-common-dir") / "gate-workflow/reviews.sqlite3"
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        rows = reviews.snapshot(db, digest([repo, issue]))
+    require(rows and rows[-1]["effect"] == "reset", "missing_pass")
+    return rows[-1], digest(rows)
+
+
+def checked_comments(data):
+    checked = data["checked_comments"]
+    rows = {item["id"]: (text(item["updated_at"]), text(item["body"])) for item in checked}
+    require(len(rows) == len(checked) and all(type(i) is int and i > 0 for i in rows), "invalid_comment")
+    return rows
+
+
+def acknowledge(db, root, repo, data):
+    ticket = data["ticket"]
+    issue = ticket["issue"]
+    row = job(db, repo, issue)
+    require(row and row["state"] in ("claimed", "waiting_pr") and row["flow"] == 2
+            and data["role"] == "A" and ticket == progress(db, binding(db, repo, issue), row)["ticket"],
+            "wrong_attempt")
+    seal = json.loads(row["seal"])
+    last, history = rounds_proof(root, repo, issue)
+    require(history == seal["history"] and last["token"] == data["round"], "changed_round")
+    rows = checked_comments(data)
+    require(digest({i: rows[i] for i in seal["ids"]}) == seal["comments"], "changed_comment")
+    seal.update(ids=sorted(rows), comments=digest(rows), checked=digest(text(data["source"])))
+    confirm_pass(root, dict(row, seal=json.dumps(seal)), seal["method"])
+    with db:
+        db.execute("UPDATE jobs SET seal=? WHERE token=?", (json.dumps(seal), row["token"]))
+    return dict(state="checked")
+
+
+def seal_pass(root, repo, data, timeout):
+    import comparison
+    ticket = data["ticket"]
+    review = data["review"]
+    context = review["context"]
+    with ledger(root, timeout) as (db, lock):
+        bind_work(db, root, repo, data)
+    result = comparison.run(sys.modules[__name__], root, repo, data, timeout, formal=True)
+    require(result["step"] in ("deliver", "open_pr", "wait_merge", "merged"), "missing_pass")
+    rows = checked_comments(data)
+    with ledger(root, timeout) as (db, lock):
+        bind_work(db, root, repo, data)
+        last, history = rounds_proof(root, repo, ticket["issue"])
+        require(last["token"] == review["round"] and last["owner"] == digest(ticket)
+                and last["source"] == digest([rows[last["handoff"]], rows[last["comment"]]]),
+                "changed_round")
+        seal = dict(ids=sorted(rows), history=history, body=digest(text(data["body"])), comments=digest(rows),
+                    method=data["plan"]["method"], review={k: context[k]
+                    for k in ("branch", "target", "tree", "head")})
+        row = job(db, repo, ticket["issue"])
+        link = binding(db, repo, ticket["issue"])
+        if link["plan"]:
+            require(slot(db, link)["method"] in ("single", seal["method"]), "wrong_method")
+        if "merged" in context:
+            seal.update(merged=context["merged"], pr=context["pr"])
+            check_pull(row, context, context["pr"], context["merged"])
+        confirm_pass(root, dict(row, seal=json.dumps(seal)), seal["method"], live="merged" not in context)
+        with db:
+            db.execute("UPDATE jobs SET seal=? WHERE token=?", (json.dumps(seal), row["token"]))
+    return dict(state="sealed")
+
+
+def confirm_pass(root, row, method, *, live=False, review=None, proof=None):
+    require(row["flow"] == 2 and row["seal"], "missing_pass")
+    seal = json.loads(row["seal"])
+    repo, issue = row["repo"], row["issue"]
+    require(method == seal["method"] and (review is None or review == seal["review"])
+            and (proof is None or proof == seal["history"]), "changed_pass")
+    require(rounds_proof(root, repo, issue)[1] == seal["history"], "changed_round")
+    body = text(read(repo, f"issues/{issue}")["body"])
+    require(digest(body) == seal["body"] and discussion_proof(repo, issue, body) == seal["comments"],
+            "check_comments")
+    if live:
+        require("merged" not in seal, "already_merged")
+        checkout = Path(row["checkout"])
+        require(repository(checkout) == repo and git(checkout, "symbolic-ref", "--short", "HEAD") == row["topic"]
+                and candidate(checkout, repo, {}) == seal["review"], "changed_checkout")
+    return seal
+
+
+def matching_work(db, root, repo, topic, pull=None):
+    rows = db.execute("""SELECT * FROM jobs WHERE flow=2 AND state IN ('claimed','waiting_pr','pending','ready')
+                         AND (checkout=? OR topic=? OR (repo=? AND pull=?))""",
+                      (str(root.resolve()), topic, repo, pull)).fetchall()
+    if not rows:
+        return None
+    row = rows[0]
+    require(len(rows) == 1 and row["repo"] == repo and row["topic"] == topic, "wrong_branch")
+    return row
+
+
+def check_pull(row, review, number, merged=None):
+    require(row["pull"] in (None, number), "wrong_pr")
+    remote = check_pr(row["repo"], review["branch"], number, review["head"], merged)
+    require(remote["head"]["ref"] == row["topic"]
+            and remote["head"]["repo"]["full_name"].lower() == row["repo"], "wrong_pr_branch")
+
+
+@contextmanager
+def guard_pr(root, repo, data, number):
+    common = root / git(root, "rev-parse", "--git-common-dir")
+    if not (common / "gate-workflow/operations.sqlite3").exists():
+        require(not (common / "gate-workflow/bound-v2").exists(), "missing_ledger")
+        yield
+        return
+    with ledger(root, 0) as (db, lock):
+        if not db.execute("SELECT 1 FROM jobs WHERE flow=2 AND checkout IS NOT NULL AND state!='delivered'").fetchone():
+            yield
+            return
+        if number:
+            topic = read(repo, f"pulls/{number}")["head"]["ref"]
+        else:
+            topic = data["head"].split(":")[-1].removeprefix("refs/heads/")
+        row = matching_work(db, root, repo, topic, number)
+        if row:
+            review = confirm_pass(root, row, "pr", live=True)["review"]
+            if number:
+                check_pull(row, review, number)
+            else:
+                require(row["pull"] is None and data["base"] == review["branch"]
+                        and data["head"] in (topic, repo.split("/")[0]+":"+topic)
+                        and read(repo, "commits/"+topic)["sha"] == review["head"], "wrong_pr")
+        response = {}
+        yield response
+        if row:
+            actual = response["number"]
+            require(number in (None, actual), "wrong_pr")
+            check_pull(row, review, actual)
+            with db:
+                db.execute("UPDATE jobs SET pull=? WHERE token=?", (actual, row["token"]))
+
+
 def guard_push(root, repo, data):
     # Called after privacy checks. Persist uncertainty before Git can send anything.
     common = root / git(root, "rev-parse", "--git-common-dir")
     if not (common / "gate-workflow/operations.sqlite3").exists():
+        require(not (common / "gate-workflow/bound-v2").exists(), "missing_ledger")
         require("delivery" not in data, "missing_delivery")
         return
     with ledger(root, 0) as (db, lock):
         owner = delivery_owner(db)
         if not owner or owner["branch"] != data["branch"]:
             require("delivery" not in data, "wrong_delivery")
+            row = matching_work(db, root, repo, data["branch"])
+            if row:
+                require(row["checkout"] == str(root.resolve())
+                        and confirm_pass(root, row, "pr", live=True)["review"]["head"] == data["head"],
+                        "wrong_head")
             if db.execute("SELECT 1 FROM jobs WHERE repo=? AND state!='delivered'", (repo,)).fetchone():
                 require(data["branch"] != read(repo, "")["default_branch"], "missing_delivery")
             return
         require(owner["state"] == "merging" and owner["wait"] == data.get("delivery")
                 and root.resolve() == primary(root, repo).resolve(), "wrong_delivery")
+        row = db.execute("SELECT * FROM jobs WHERE token=?", (owner["token"],)).fetchone()
+        require(row and row["repo"] == repo and row["flow"] in (1, 2), "wrong_owner")
+        if row["flow"] == 2:
+            verify_landing(root, row, owner, "merge", live=True)
         checkout = Path(owner["checkout"])
         require(git(checkout, "rev-parse", "HEAD") == owner["head"]
                 and not git(checkout, "status", "--porcelain"), "check_issue_tree")
@@ -1023,6 +1237,12 @@ def guard_push(root, repo, data):
         with db:
             db.execute("UPDATE landings SET state='pushing',result=?,attempt=? WHERE wait=?",
                        (head, uuid.uuid4().hex, owner["wait"]))
+
+
+def verify_landing(root, row, step, method, *, live=False):
+    require(step and step["proof"] and step["checkout"] == row["checkout"], "missing_landing")
+    review = {k: step[k] for k in ("head", "branch", "target", "tree")}
+    return confirm_pass(root, row, method, review=review, proof=step["proof"], live=live)
 
 
 def leave_line(db, wait, state, *, restored=False):
@@ -1062,6 +1282,10 @@ def landing(db, root, repo, action, data):
     step = db.execute("SELECT * FROM landings WHERE wait=?", (wait,)).fetchone()
     require(not step or step["request"] == key, "wrong_step")
     if recovering:
+        if action == "withdraw_land" and row["flow"] == 2 and step and step["state"] == "waiting":
+            require(proof["exited"] is True and proof["attempt"] is None and text(proof["failed"]),
+                    "check_original")
+            return leave_line(db, wait, "stale")
         require(step and step["state"] in ("merging", "pushing") and proof["exited"] is True
                 and text(proof["failed"]) and proof["attempt"] == step["attempt"], "check_original")
         main = primary(root, repo)
@@ -1075,8 +1299,11 @@ def landing(db, root, repo, action, data):
                 and git(main, "symbolic-ref", "--short", "HEAD") == branch
                 and git(main, "rev-parse", "HEAD") == step["result"]
                 and not git(main, "status", "--porcelain"), "check_original")
+        if row["flow"] == 2:
+            require(not step["retried"] and text(proof["verified"]), "retry_denied")
+            verify_landing(root, row, step, "merge", live=True)
         with db:
-            db.execute("UPDATE landings SET state='merging' WHERE wait=?", (wait,))
+            db.execute("UPDATE landings SET state='merging',retried=1 WHERE wait=?", (wait,))
         return dict(state="merging", run=True, head=step["result"])
     if action == "reconcile":
         require(step and step["state"] in ("pushing", "updating"), "unconfirmed_delivery")
@@ -1085,6 +1312,14 @@ def landing(db, root, repo, action, data):
         return leave_line(db, wait, "synced")
     if step and step["state"] != "waiting":
         return dict(state=step["state"], run=False, attempt=step["attempt"])
+    history = None
+    if row["flow"] == 2:
+        require(row["checkout"] == str(root.resolve()), "wrong_checkout")
+        seal = confirm_pass(root, row, "pr" if pr else "merge", review=review,
+                            proof=step["proof"] if step else None)
+        if "merged" in seal:
+            require(pr == seal["pr"] and data["merge"] == seal["merged"], "wrong_merge")
+        history = seal["history"]
     if not step:
         require(not db.execute("""SELECT 1 FROM landings WHERE token=? AND
                 (source=? OR state!='stale')""", (row["token"], source)).fetchone(), "check_original")
@@ -1094,9 +1329,9 @@ def landing(db, root, repo, action, data):
         require(git(root, "rev-parse", "HEAD") == review["head"]
                 and not git(root, "status", "--porcelain"), "check_issue_tree")
         with db:
-            db.execute("""INSERT INTO landings(wait,token,request,session,source,checkout,branch,target,head,tree,state)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,'waiting')""", (wait, row["token"], key, session,
-                       source, str(root.resolve()), review["branch"], review["target"], review["head"], review["tree"]))
+            db.execute("""INSERT INTO landings(wait,token,request,session,source,checkout,branch,target,head,tree,state,proof)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,'waiting',?)""", (wait, row["token"], key, session,
+                       source, str(root.resolve()), review["branch"], review["target"], review["head"], review["tree"], history))
     front = db.execute("SELECT wait FROM landings WHERE state='waiting' ORDER BY seq LIMIT 1").fetchone()
     if delivery_owner(db) or front["wait"] != wait:
         return dict(state="waiting", run=False)
@@ -1106,6 +1341,11 @@ def landing(db, root, repo, action, data):
         if pr:
             merged = data["merge"]
             require(re.fullmatch("[0-9a-f]{40}", merged), "full_sha_required")
+            if row["flow"] == 2:
+                check_pull(row, review, pr, merged)
+                require(git(root, "symbolic-ref", "--short", "HEAD") == row["topic"]
+                        and (merged == review["head"] or git(main, "rev-parse", merged+"^1") == review["target"]),
+                        "changed_target")
             check_pr(repo, branch, pr, review["head"], merged)
             tip = read(repo, "commits/" + branch)["sha"]
             require(branch == review["branch"] and git(main, "symbolic-ref", "--short", "HEAD") == branch
@@ -1123,6 +1363,8 @@ def landing(db, root, repo, action, data):
             return dict(state="updating", run=True, tip=tip)
         if branch != review["branch"] or read(repo, "commits/" + branch)["sha"] != review["target"]:
             return leave_line(db, wait, "stale")
+        if row["flow"] == 2:
+            require(git(root, "symbolic-ref", "--short", "HEAD") == row["topic"], "changed_branch")
         require(candidate(root, repo, {}) == review, "candidate_mismatch")
         require(git(main, "symbolic-ref", "--short", "HEAD") == branch
                 and not git(main, "status", "--porcelain"), "main_not_ready")
@@ -1249,6 +1491,14 @@ def run(root, action, data, timeout):
             # Optional comparisons must never become a workflow stop.
             return {"state": "pending"}
     repo = repository(root)
+    if action == "seal_pass":
+        return seal_pass(root, repo, data, timeout)
+    if action == "ack_comments":
+        with ledger(root, timeout) as (db, lock):
+            return acknowledge(db, root, repo, data)
+    if action == "bind_work":
+        with ledger(root, timeout) as (db, lock):
+            return bind_work(db, root, repo, data)
     if action in ("comment_index", "register_comments"):
         heads = data["completed"]
         require(heads is None or (isinstance(heads, list) and all(

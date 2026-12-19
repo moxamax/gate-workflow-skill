@@ -89,7 +89,9 @@ ROUTES = {
 
 
 def github(root, repo, data, private):
-    method, route, fields = ROUTES[data.pop("action")]
+    action = data.pop("action")
+    number = None
+    method, route, fields = ROUTES[action]
     if "{}" in route:
         number = data.pop("number")
         if type(number) is not int or number < 1:
@@ -105,8 +107,14 @@ def github(root, repo, data, private):
     # No second read of a mutable message file between checking and sending.
     command = ["gh", "api", "--hostname", "github.com", "repos/" + repo + "/" + route,
                "--method", method, "--input", "-"]
-    response = json.loads(subprocess.check_output(command, cwd=root, input=json.dumps(data).encode(),
-                                                  stderr=subprocess.DEVNULL, timeout=60))
+    from contextlib import nullcontext
+    from gate import guard_pr
+    guard = guard_pr(root, repo, data, number) if action in ("pr", "edit-pr") else nullcontext()
+    with guard as receipt:
+        response = json.loads(subprocess.check_output(command, cwd=root, input=json.dumps(data).encode(),
+                                                      stderr=subprocess.DEVNULL, timeout=60))
+        if receipt is not None:
+            receipt.update(response)
     return {k: response[k] for k in ("number", "id") if type(response.get(k)) is int}
 
 

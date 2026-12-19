@@ -36,7 +36,7 @@ def history(g, root, repo, data, timeout):
     with g.ledger(root, timeout) as (ledger, lock):
         link = g.binding(ledger, repo, number)
         job = g.job(ledger, repo, number)
-        check(job["state"] == "claimed" and ticket == g.progress(ledger, link, job)["ticket"])
+        check(job["state"] in ("claimed", "waiting_pr") and ticket == g.progress(ledger, link, job)["ticket"])
         path = Path(lock.name).with_name("reviews.sqlite3")
         with closing(sqlite3.connect(path, timeout=0)) as db, db:
             db.row_factory = sqlite3.Row
@@ -55,6 +55,21 @@ def history(g, root, repo, data, timeout):
             yield db
 
 
+def current_target(g, root, repo, context):
+    branch = g.read(repo, "")["default_branch"]
+    tip = g.read(repo, "commits/" + branch)["sha"]
+    if branch != context["branch"]:
+        return False
+    if "merged" not in context:
+        return tip == context["target"]
+    merged = context["merged"]
+    check(re.fullmatch("[a-f0-9]{40}", merged))
+    g.check_pr(repo, branch, context["pr"], context["head"], merged)
+    g.git(root, "merge-base", "--is-ancestor", merged, tip)
+    return (g.git(root, "rev-parse", merged+"^1") == context["target"]
+            and g.git(root, "rev-parse", merged+"^{tree}") == context["tree"])
+
+
 def run(g, root, repo, action, data, timeout):
     ticket = data["ticket"]
     context = data["context"]
@@ -68,15 +83,12 @@ def run(g, root, repo, action, data, timeout):
         with history(g, root, repo, data, timeout) as db:
             before = snapshot(db, issue)
         rows = g.comments(repo, dict(data, issue=ticket["issue"]))
-        if "integration" in context["bases"]:
-            branch = g.read(repo, "")["default_branch"]
-            target = g.read(repo, "commits/" + branch)["sha"]
         current = (g.git(root, "rev-parse", "HEAD") == context["head"]
                    and not g.git(root, "status", "--porcelain"))
         if current and "integration" in context["bases"]:
-            current = branch == context["branch"] and target == context["target"]
+            current = current_target(g, root, repo, context)
             if current:
-                check(context["tree"] == g.git(root, "merge-tree", "--write-tree", target, context["head"]))
+                check(context["tree"] == g.git(root, "merge-tree", "--write-tree", context["target"], context["head"]))
     with history(g, root, repo, data, timeout) as db:
         if action == "review_open":
             request = g.digest([owner, g.text(data["request"])])

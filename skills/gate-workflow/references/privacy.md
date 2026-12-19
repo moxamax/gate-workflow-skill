@@ -47,6 +47,10 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
 | `pr` | title、body、head 與 base 分支名。 |
 | `edit-pr` | number 為 PR 編號，另給要改的 title 或 body。 |
 
+flow 2 的 issue 分支推送和 pr、edit-pr 由 [交付核對](delivery.md) 保護。原輸入格式不變。
+從已登記的 issue worktree 推送，以原分支建立 PR，更新前核對實際 PR 編號、repo、分支和 head。
+不要將票據寫入公開內容。一般 issue 編輯不代替核實回合。
+
 ## 推送範圍
 
 推送預設執行完整 audit。使用者已盤點舊風險並同意分開處理時，可在該 repo 執行

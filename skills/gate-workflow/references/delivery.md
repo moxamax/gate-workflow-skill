@@ -19,6 +19,31 @@ branch 之前）停止，一次列明具體動作及已知 CI／部署效果請�
 直接合併時用合併結果，PR 模式用受驗 head。
 PR、結案與留言同樣核對實際送出的內容。遇到攔阻先保留 issue、branch 和 worktree。
 
+## 核對交付依據
+
+依 [接手](confirm.md) 結果分流。flow 1 沿用原交付。flow 2 完成以上授權核對、最後
+PASS 留言與內文勾選後，排隊或推送前執行以下動作。從安裝目錄呼叫
+`python3 -B "$skill/scripts/gate.py" --root "$root" "$action" < "$request"`，只用私有 JSON。
+
+1. A 先核實 B 的原始回報、實際獨立性、證據和全部必要範圍。確認沒有後續取代、
+   失效或未解除的限制，逐則核實最新留言和授權。從受驗 worktree 用 seal_pass。
+   沿用[比較判斷](comparison.md)的 role、ticket、request、最新 body、plan、facts、
+   review（已記錄的最後有效 [review_record](reviews.md) 完整請求）。不需 guess。
+   另附 checked_comments，為全部已核實留言的陣列，每項含 id、updated_at、body 原值。
+   只有 sealed 才繼續。這一步保存指紋，不送出、不授權。必要紀錄缺失、查核失敗或
+   結果不明就停交付。舊回合不得代替新結論，換票後重新核對當前票據下的有效回合。
+2. land、推送、建立或更新 PR、deliver 會重讀原回合、最新內文和留言。
+   遇新增留言先停。A 核實只是無關資訊或本次收尾紀錄，才用 ack_comments，傳 role 為 A、
+   ticket、原 round、source（核查定位）、最新 checked_comments。可從主要 worktree 執行。
+   回 checked 後重查原操作，已送達只補登記。編輯或刪除原留言不能用此方式放行。
+   失效或限制須先依原規則處理，不能從留言推定授權。清理後憑保存的組合與實際遠端核對。
+3. PR 推送及建立、更新前核實目標與工作區，不能省略票據或換目錄繞過已綁定分支。
+   待合併目標移動就重做候選、驗收及上述登記。合併仍由指定者決定。已合併時核實
+   實際合併提交，後續無關提交不改原組合。若實際組合不符，停止清理，先 fetch，
+   以合併時目標與實際 tree 補驗，context 另附 pr 整數編號、merged 完整 SHA，
+   target 填合併提交第一父版本。核對遠端、實際 tree 與試合併，無法重現即停。
+   補驗通過後重新登記，再排本機更新。比較結果 merged 只表示已核對這份合併。
+
 ## 隔離試合併
 
 在最終整合交接前執行，不動主分支或原 issue 工作區。交付仍須先取得最終 PASS。
@@ -60,10 +85,14 @@ review（candidate 回傳且 B 通過的完整物件）。PR 只在指定者合�
   proof 含本次重查的 attempt（未曾推送為 null）、exited 為 true 和 failed 為該次確定失敗的證據定位。
   工具比對票據、操作與版本。工作者負責核實證據，逾時或只見遠端未動都不算確證。
   - 推送確定失敗，乾淨主分支仍在原合併結果。排除原因，重驗通過後呼叫 retry_push。
+    flow 2 的 proof 另附 verified（重驗通過的來源定位），同一名額只准重試一次。
+    回合已被取代時禁止重用，保留成果，依下項核清、讓位，取得新結論後重排。
     run 為 true 才用原 delivery 和回傳 head 再走一次 privacy.py push，接著 reconcile。
     每次送出都換 attempt，不能重用舊證據。若公開檢查在送出前就停止，仍在 merging，
     核實未送出並排除原因、重驗後沿用原名額走公開檢查。
   - 合併或驗證失敗要讓位，先保留證據。任何會丟失工作的還原須另取授權，工具不代為還原。
+    flow 2 若只在 waiting，原 PASS 已失效，核實僅排隊、未執行後也可用 withdraw_land 撤回，
+    attempt 填 null，只撤自己的等待，不動持有者。已取得名額則必須先
     核實乾淨主分支與遠端都已回到原 target 才用 withdraw_land，收到 stale 就通知等待者。
     此單修正後重新驗收排隊。任何核對不符均保留名額並停止回報。
 
