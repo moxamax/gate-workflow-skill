@@ -1048,6 +1048,21 @@ def bind_work(db, root, repo, data):
                                   AND (checkout=? OR topic=?)""", (checkout, topic)).fetchone(), "already_bound")
         with db:
             db.execute("UPDATE jobs SET checkout=?,topic=? WHERE token=?", (checkout, topic, row["token"]))
+    db.execute("""CREATE TABLE IF NOT EXISTS origins (
+        repo TEXT, issue INTEGER, sha TEXT, PRIMARY KEY(repo, issue))""")
+    saved = db.execute("SELECT sha FROM origins WHERE repo=? AND issue=?",
+                       (repo, ticket["issue"])).fetchone()
+    if not saved:
+        branch = read(repo, "")["default_branch"]
+        tip = read(repo, "commits/"+branch)["sha"]
+        origin = data.get("origin") or git(root, "merge-base", tip, "HEAD")
+        require(re.fullmatch("[a-f0-9]{40}", origin), "invalid_origin")
+        for ref in ("HEAD", tip):
+            git(root, "merge-base", "--is-ancestor", origin, ref)
+        with db:
+            db.execute("INSERT INTO origins VALUES (?,?,?)", (repo, ticket["issue"], origin))
+    else:
+        require(data.get("origin", saved["sha"]) == saved["sha"], "changed_origin")
     return dict(state="bound")
 
 
@@ -1480,8 +1495,11 @@ def resource(db, root, repo, action, data):
 
 
 def run(root, action, data, timeout):
-    if action in ("review_open", "review_ready", "review_record", "review_compare"):
+    if action in ("review_open", "review_ready", "review_record", "review_compare", "review_next", "review_prompt", "register_snapshot"):
         try:
+            if action in ("review_next", "review_prompt", "review_open", "register_snapshot"):
+                import routing
+                return routing.run(sys.modules[__name__], root, repository(root), action, data, timeout)
             if action == "review_compare":
                 import comparison
                 return comparison.run(sys.modules[__name__], root, repository(root), data, timeout)

@@ -42,6 +42,31 @@ def verify_plan(g, body, plan):
     return first or len(gates)
 
 
+def normalized_body(g, body, plan):
+    if "legacy" not in plan:
+        return body
+    check(not re.search(r"(?m)^[ \t]*[-*] \[[ xX]\]\s+Gate\s+\d+\b", body))
+    legacy = plan["legacy"]
+    g.text(legacy["source"])
+    normalized = g.text(legacy["normalized"])
+    for phrase in ("逐 Gate 驗收", "只做最終整合驗收", "直接合併", "PR 交付"):
+        check(phrase not in body or phrase in normalized)
+    cases = re.findall(r"\bG\d+-AC\d+\b", body)
+    check(not cases or cases == re.findall(r"\bG\d+-AC\d+\b", normalized))
+    return normalized
+
+
+def register(g, root, repo, data, timeout):
+    body, plan = g.text(data["body"]), data["plan"]
+    check("legacy" in plan and g.digest(body) == plan["fingerprint"])
+    verify_plan(g, normalized_body(g, body, plan), plan)
+    g.comments(repo, dict(data, issue=data["ticket"]["issue"]))
+    with history(g, root, repo, data, timeout) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS legacy_snapshots (proof TEXT PRIMARY KEY)")
+        db.execute("INSERT OR IGNORE INTO legacy_snapshots VALUES (?)", (g.digest([data["ticket"], plan]),))
+    return dict(state="registered")
+
+
 def passing(g, root, repo, data):
     plan, review, facts = data["plan"], data["review"], data["facts"]
     gates = plan["gates"]
@@ -121,13 +146,16 @@ def run(g, root, repo, data, timeout, *, formal=False):
         check(type(guess["deliver"]) is bool and all(type(guess[k]) is int and guess[k] >= 0
                                                     for k in ("returns", "reworks")))
     body = g.text(data["body"])
-    gate = verify_plan(g, body, plan)
+    gate = verify_plan(g, normalized_body(g, body, plan), plan)
     fingerprint = g.digest(body)
     check(plan["fingerprint"] == fingerprint)
     issue = g.digest([repo, ticket["issue"]])
     key = g.digest([ticket, g.text(data["request"])])
     proof = g.digest(data)
     with history(g, root, repo, data, timeout) as db:
+        if "legacy" in plan:
+            check(db.execute("SELECT 1 FROM legacy_snapshots WHERE proof=?",
+                             (g.digest([ticket, plan]),)).fetchone())
         if not formal:
             db.execute("""CREATE TABLE IF NOT EXISTS comparisons (
                 request TEXT PRIMARY KEY, body TEXT, plan TEXT, guess TEXT, proof TEXT)""")
@@ -173,7 +201,7 @@ def run(g, root, repo, data, timeout, *, formal=False):
         step = decision(g, root, repo, data, counts, changed, row["effect"])
     result = dict(step=step, deliver=step in ("deliver", "open_pr"), **counts)
     if formal:
-        return result
+        return dict(result, gate=gate)
     differences = [k for k in ("step", "returns", "reworks", "deliver") if guess[k] != result[k]]
     basis = dict(cadence=plan["cadence"], method=plan["method"], completed=complete,
                  manual=facts["manual"], started=facts["started"], prepared=facts["prepared"],

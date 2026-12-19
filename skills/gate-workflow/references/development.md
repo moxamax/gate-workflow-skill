@@ -27,7 +27,8 @@ Agent A 的對話／terminal 可以留在原 worktree；實作、驗證、stage 
 
 flow 2 在核對 issue worktree 後、開發前，從該根目錄執行
 `python3 -B "$skill/scripts/gate.py" --root "$root" bind_work < "$request"`。
-私有 JSON 放 role 為 A 和完整 ticket。只接受 bound。首次固定 repo、工作區與 issue 分支，
+私有 JSON 放 role 為 A、完整 ticket 和 origin（建立 issue 分支的起點完整 SHA）。
+省略 origin 時採 HEAD 與遠端預設分支的 merge-base，只有已核實為同一起點時才省略。只接受 bound。首次固定 repo、工作區與 issue 分支，
 重送及續作不得另綁。每次驗收都依[回合](reviews.md)留存資料，交付時要核對最後有效回合。
 
 開始驗證前，A 和 B 都先讀[共用測試資源](resources.md)，隔離各單環境。
@@ -63,7 +64,9 @@ flow 2 在核對 issue worktree 後、開發前，從該根目錄執行
 
 ## 交接
 
-5. 交接含最終整合時，先依 [交付與結案](delivery.md)「隔離試合併」產生候選並驗證。
+5. flow 2 先依[正式派送](routing.md)取得 A 的下一步。A 自寫以下交接留言，
+   回讀後才取回合及專給 B 的一句話。用該句核對下列定位，只送該句，不附工具輸入或 A 的結果。
+   交接含最終整合時，先依 [交付與結案](delivery.md)「隔離試合併」產生候選並驗證。
    要派 B 的 Gate（逐 Gate 驗收時是每個 Gate，只做最終整合驗收時是最後 Gate）建立驗收交接；
    其餘 Gate 依「獨立驗收」末段自驗後開始下一個 Gate。
    **指定既有 B 時，發布交接留言前**依「獨立驗收」取得名額、重核並在原目標開新對話。

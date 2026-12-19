@@ -70,7 +70,7 @@ def current_target(g, root, repo, context):
             and g.git(root, "rev-parse", merged+"^{tree}") == context["tree"])
 
 
-def run(g, root, repo, action, data, timeout):
+def run(g, root, repo, action, data, timeout, *, route=None):
     ticket = data["ticket"]
     context = data["context"]
     validate(context, ticket, root)
@@ -91,6 +91,8 @@ def run(g, root, repo, action, data, timeout):
                 check(context["tree"] == g.git(root, "merge-tree", "--write-tree", context["target"], context["head"]))
     with history(g, root, repo, data, timeout) as db:
         if action == "review_open":
+            if route:
+                check(snapshot(db, issue) == route["before"])
             request = g.digest([owner, g.text(data["request"])])
             inserted = db.execute("""INSERT OR IGNORE INTO rounds
                 (owner,issue,gate,request,token,context) VALUES (?,?,?,?,?,?)""",
@@ -110,6 +112,8 @@ def run(g, root, repo, action, data, timeout):
                 check(prior["receipt"] == (None if receipt is None else g.digest(receipt)))
                 db.execute("UPDATE rounds SET effect='superseded',source=? WHERE token=?",
                            (proof, prior["token"]))
+            if route:
+                db.execute("INSERT INTO locators VALUES (?,?)", (row["token"], route["proof"]))
             return dict(state="opened", round=row["token"])
         row = db.execute("SELECT * FROM rounds WHERE token=? AND owner=?",
                          (data["round"], owner)).fetchone()

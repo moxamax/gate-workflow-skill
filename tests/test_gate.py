@@ -661,7 +661,7 @@ class GateTest(unittest.TestCase):
             "149e4302ed411a6a389401427f9b8bb40553c00b:skills/gate-workflow/scripts/gate.py"]))
         return previous
 
-    def final_review(self, method="merge"):
+    def bound_topic(self):
         self.start_main()
         self.remote.write_text(json.dumps([dict(number=41, title="old", body="test", state="open")]))
         draft = self.start_draft()
@@ -672,16 +672,201 @@ class GateTest(unittest.TestCase):
         self.ticket = result["ticket"]
         self.main = self.root
         self.root = self.topic("reviewed", {"file": "change"})
+        self.run_gate("bind_work", dict(ticket=self.ticket, role="A"))
+
+    def routing(self, **options):
+        data = self.comparison(**options)
+        data["plan"]["approved"] = "PRIVATE_APPROVAL"
+        data["guess"]["reason"] = "PRIVATE_GUESS"
+        data["origin"] = self.base_sha
+        data["handoff"] = self.comment(1, "PRIVATE_HANDOFF")
+        self.update_first(comments=1)
+        (self.base/"comments").write_text(json.dumps([data["handoff"]]))
+        return data
+
+    def test_review_next(self):
+        self.bound_topic()
+        data = self.routing(gates=2, each=False)
+        result = self.run_gate("review_next", data)
+        self.assertEqual(result, dict(step="self", gate=1, returns=0, reworks=0))
+        self.assertEqual(self.run_gate("review_open", data), {"state": "pending"})
+        data["facts"]["started"] = False
+        self.assertEqual(self.run_gate("review_next", data)["step"], "wait_start")
+        self.assertFalse(self.posts())
+
+    def test_review_prompt(self):
+        self.bound_topic()
+        data = self.routing(gates=2, done=1)
+        data["context"] = dict(issue=41, worktree=str(self.root), gate=2, handoff=1,
+                               bases=dict(gate=self.git("rev-parse", "HEAD"), integration=self.base_sha),
+                               **self.run_gate("candidate", {}))
+        ctx = data["context"]
+        for missing in ("plan", "facts", "body", "origin", "review", "handoff"):
+            self.assertEqual(self.run_gate("review_open", {k:v for k,v in data.items() if k != missing}),
+                             dict(state="pending"))
+        for change in [dict(gate=1), dict(head=self.base_sha), dict(target="a"*40),
+                       dict(tree="b"*40), dict(bases=dict(integration=self.base_sha))]:
+            self.assertEqual(self.run_gate("review_open", dict(data, context=dict(ctx, **change))),
+                             dict(state="pending"))
+        self.assertEqual(self.run_gate("review_next", data),
+                         dict(step="handoff", gate=2, returns=0, reworks=0))
+        opened = self.run_gate("review_open", data)
+        self.assertEqual(opened, self.run_gate("review_open", data))
+        prompt = dict(data, round=opened["round"])
+        expected = (f'依 {self.cli.parents[1]}/references/reviewer.md 驗收 issue #41，'
+                    f'Gate 2 base {ctx["head"]}，最終整合 base {self.base_sha}，'
+                    f'head {ctx["head"]}，worktree {self.root}，'
+                    f'branch main，target {self.base_sha}，tree {ctx["tree"]}，'
+                    '交接留言（第 3 步才讀）https://github.com/example/demo/issues/41#issuecomment-1。')
+        self.assertEqual(self.run_gate("review_prompt", prompt), expected)
+        self.assertEqual(self.run_gate("review_prompt", dict(prompt, round="other")), dict(state="pending"))
+        self.update_first(body="changed")
+        self.assertEqual(self.run_gate("review_prompt", prompt), dict(state="pending"))
+        self.assertFalse(self.posts())
+
+    def final_review(self, method="merge"):
+        self.bound_topic()
         self.context = dict(issue=41, gate=1, worktree=str(self.root), handoff=1,
                             bases=dict(gate=self.base_sha, integration=self.base_sha),
                             **self.run_gate("candidate", {}))
-        start = dict(role="A", ticket=self.ticket, request="one", context=self.context,
-                     handoff=self.comment(1))
+        start = dict(self.routing(method=method), request="one", context=self.context)
+        start["handoff"] = self.comment(1)
+        (self.base/"comments").write_text(json.dumps([start["handoff"]]))
         report = self.observed(start, ["PASS", "PASS"])
         data = self.comparison(done=1, method=method, report=report)
         data.pop("guess")
         data["checked_comments"] = [report["handoff"], report["comment"]]
         return data
+
+    def test_routed_supplement(self):
+        self.bound_topic()
+        start = self.routing()
+        self.context = dict(issue=41, gate=1, worktree=str(self.root), handoff=1,
+                            bases=dict(gate=self.base_sha, integration=self.base_sha),
+                            **self.run_gate("candidate", {}))
+        start.update(context=self.context, handoff=self.comment(1))
+        (self.base/"comments").write_text(json.dumps([start["handoff"]]))
+        report = self.observed(start, ["PASS", "REWORK"])
+        prior = self.context["head"]
+        self.commit("fix")
+        data = self.comparison(report=report)
+        ctx = dict(self.context, handoff=3, bases=dict(gate=prior, integration=prior),
+                   **self.run_gate("candidate", {}))
+        data.update(context=ctx, request="fixed", origin=self.base_sha, impact="known",
+                    handoff=self.comment(3, "PRIVATE_REWORK"))
+        self.update_first(comments=3)
+        (self.base/"comments").write_text(json.dumps([start["handoff"], report["comment"], data["handoff"]]))
+        self.assertEqual(self.run_gate("review_next", data),
+                         dict(step="supplement", gate=1, returns=1, reworks=1))
+        opened = self.run_gate("review_open", data)
+        prompt = self.run_gate("review_prompt", dict(data, round=opened["round"]))
+        for scope in ("Gate 1", "最終整合"):
+            self.assertIn(f"{scope} 補驗 base {prior} 原 base {self.base_sha}", prompt)
+        self.assertIn("#issuecomment-2", prompt)
+        for secret in ("PRIVATE", "REWORK", "PASS", "test-1", report["round"], self.ticket["attempt"]):
+            self.assertNotIn(secret, prompt)
+
+    def test_routed_unknown(self):
+        self.mixed_review(unknown=True)
+
+    def test_routed_mixed(self):
+        self.mixed_review(unknown=False)
+
+    def mixed_review(self, unknown):
+        self.bound_topic()
+        start = self.routing()
+        self.context = dict(issue=41, gate=1, worktree=str(self.root), handoff=1,
+                            bases=dict(gate=self.base_sha, integration=self.base_sha),
+                            **self.run_gate("candidate", {}))
+        start.update(context=self.context, handoff=self.comment(1))
+        (self.base/"comments").write_text(json.dumps([start["handoff"]]))
+        report = self.observed(start, ["驗收受阻", "REWORK"])
+        prior = self.context["head"]
+        self.commit("fix")
+        data = self.comparison(report=report)
+        ctx = dict(self.context, handoff=4, bases=dict(gate=self.base_sha, integration=prior),
+                   **self.run_gate("candidate", {}))
+        separate = self.comment(3, "PRIVATE_SPLIT https://github.com/example/demo/issues/41#issuecomment-2")
+        data.update(context=ctx, request="fixed", origin=self.base_sha, impact="known",
+                    handoff=self.comment(4, "PRIVATE_REWORK"), separate=dict(separate, scope="integration"))
+        self.update_first(comments=4)
+        (self.base/"comments").write_text(json.dumps([start["handoff"], report["comment"], separate,
+                                                     data["handoff"]]))
+        self.assertEqual(self.run_gate("review_open", data), dict(state="pending"))
+        data["restored"] = "evidence checked"
+        self.assertEqual(self.run_gate("review_open", dict(data, separate=None)), dict(state="pending"))
+        self.assertEqual(self.run_gate("review_open", dict(data, impact="unknown")), dict(state="pending"))
+        if unknown:
+            data["impact"] = "unknown"
+            ctx["bases"]["integration"] = self.base_sha
+            opened = self.run_gate("review_open", data)
+            prompt = self.run_gate("review_prompt", dict(data, round=opened["round"]))
+            self.assertNotIn("補驗", prompt)
+            self.assertNotIn("#issuecomment-3", prompt)
+            self.assertIn(f"最終整合 base {self.base_sha}", prompt)
+            return
+        opened = self.run_gate("review_open", data)
+        prompt = self.run_gate("review_prompt", dict(data, round=opened["round"]))
+        self.assertIn(f"Gate 1 base {self.base_sha}", prompt)
+        self.assertIn(f"最終整合 補驗 base {prior} 原 base {self.base_sha}", prompt)
+        self.assertIn("#issuecomment-3", prompt)
+        self.assertNotIn("#issuecomment-2", prompt)
+        self.assertNotIn("PRIVATE", prompt)
+
+    def test_register_snapshot(self):
+        self.bound_topic()
+        data = self.routing(each=False)
+        data["plan"]["legacy"] = dict(source="checked old issue", normalized=data["body"])
+        data["body"] = "Old review format, case G1-AC1"
+        data["plan"]["fingerprint"] = sha256(json.dumps(data["body"]).encode()).hexdigest()
+        self.update_first(body=data["body"])
+        ctx = dict(issue=41, gate=1, worktree=str(self.root), handoff=1,
+                   bases=dict(integration=self.base_sha), **self.run_gate("candidate", {}))
+        data.update(context=ctx)
+        self.assertEqual(self.run_gate("review_open", data), dict(state="pending"))
+        self.assertEqual(self.run_gate("register_snapshot", data), dict(state="registered"))
+        self.assertEqual(self.run_gate("review_open", dict(data, plan=dict(data["plan"], approved="changed"))),
+                         dict(state="pending"))
+        opened = self.run_gate("review_open", data)
+        prompt = self.run_gate("review_prompt", dict(data, round=opened["round"]))
+        self.assertIn(f"最終整合 base {self.base_sha}", prompt)
+        self.assertNotIn("Gate 1", prompt)
+        self.assertNotIn("PRIVATE", prompt)
+
+    def test_lost_routing(self):
+        self.bound_topic()
+        data = self.routing(gates=2)
+        data["context"] = dict(issue=41, worktree=str(self.root), gate=1, handoff=1,
+                               bases=dict(gate=self.base_sha), head=self.git("rev-parse", "HEAD"))
+        opened = self.run_gate("review_open", data)
+        retry = dict(data, request="again")
+        self.assertEqual(self.run_gate("review_open", retry), dict(state="pending"))
+        retry["replaces"] = dict(round=opened["round"], receipt=None, source="never sent")
+        second = self.run_gate("review_open", retry)
+        self.assertNotEqual(second["round"], opened["round"])
+        self.assertEqual(self.run_gate("review_prompt", dict(data, round=opened["round"])), dict(state="pending"))
+        self.assertIn("Gate 1 base", self.run_gate("review_prompt", dict(retry, round=second["round"])))
+
+    def test_routing_prerequisite(self):
+        self.worked()
+        self.update_first(state="closed")
+        self.run_gate("deliver", self.report)
+        self.ticket = self.run_gate("dispatch", self.second)["ticket"]
+        self.run_gate("claim", dict(ticket=self.ticket, worker="second", source="ready", targets=self.targets))
+        self.root = self.topic("dependent", {"second": "change"})
+        self.run_gate("bind_work", dict(ticket=self.ticket, role="A", origin=self.merge))
+        prior, second = json.loads(self.remote.read_text())
+        self.remote.write_text(json.dumps([second, prior]))
+        data = self.routing(gates=2)
+        data.update(origin=self.merge, context=dict(issue=42, gate=1, handoff=1, worktree=str(self.root),
+                    head=self.git("rev-parse", "HEAD"), bases=dict(gate=self.merge)))
+        forged = dict(self.ticket, requires=[dict(ordinal=1, issue=41, merge=self.head)])
+        self.assertEqual(self.run_gate("review_open", dict(data, ticket=forged)), dict(state="pending"))
+        opened = self.run_gate("review_open", data)
+        prompt = self.run_gate("review_prompt", dict(data, round=opened["round"]))
+        self.assertIn(f"前置序號 1 同 repo #41 合併結果 {self.merge}", prompt)
+        self.assertNotIn(self.head, prompt)
+        self.assertNotIn(self.ticket["plan"], prompt)
 
     def test_final_pass(self):
         data = self.final_review()
@@ -1054,7 +1239,7 @@ else:
         self.run_gate("land", req, ok=False)
         tree = self.git("rev-parse", merged+"^{tree}")
         context = dict(self.context, target=target, tree=tree, merged=merged, pr=17)
-        start = dict(role="A", ticket=self.ticket, context=context, handoff=self.comment(1), request="actual")
+        start = dict(data, context=context, handoff=self.comment(1), request="actual", origin=self.base_sha)
         report = self.observed(start, ["PASS", "PASS"], old=[2])
         update = self.comparison(done=1, method="pr", report=report)
         update.pop("guess")
@@ -1126,8 +1311,8 @@ elif payload:"""))
         self.assertTrue(self.run_gate("land", owner, root=older)["run"])
         request = self.landing(41, self.root)
         self.assertEqual(self.run_gate("land", request)["state"], "waiting")
-        start = dict(role="A", ticket=self.ticket, request="replacement", context=self.context,
-                     handoff=data["review"]["handoff"])
+        start = dict(data, request="replacement", context=self.context, origin=self.base_sha,
+                     invalidated="verified withdrawal", handoff=data["review"]["handoff"])
         self.run_gate("review_open", start)
         self.run_gate("land", request, ok=False)
         proof = dict(attempt=None, exited=True, failed="withdrawn before merge")
@@ -1141,8 +1326,8 @@ elif payload:"""))
         step = self.run_gate("land", self.a, root=self.one)
         proof = dict(attempt=step["attempt"], exited=True, failed="rejected", verified="tests")
         retry = dict(request=self.a, proof=proof)
-        start = dict(role="A", ticket=self.ticket, request="replacement", context=self.context,
-                     handoff=data["review"]["handoff"])
+        start = dict(data, request="replacement", context=self.context, origin=self.base_sha,
+                     invalidated="verified withdrawal", handoff=data["review"]["handoff"])
         self.assertEqual(self.run_gate("review_open", start, root=self.one)["state"], "opened")
         self.run_gate("retry_push", retry, root=self.one, ok=False)
         self.interrupted_push()
@@ -1730,7 +1915,12 @@ elif payload:"""))
         self.assertEqual(self.run_gate("lookup", dict(issue=41))["state"], "idle")
 
     def review_start(self):
+        # Keep the previous advisory replay suite on jobs claimed before enforcement.
+        current = self.cli
+        if current.name == "gate.py":
+            self.cli = self.previous_cli()
         self.two_jobs()
+        self.cli = current
         self.ticket = self.run_gate("lookup", dict(issue=41))["ticket"]
         self.context = dict(issue=41, gate=1, worktree=str(self.root),
                             head=self.git("rev-parse", "HEAD"), handoff=1,
