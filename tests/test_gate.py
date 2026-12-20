@@ -3610,6 +3610,18 @@ elif payload:"""))
         self.assertEqual(self.run_gate("seal_pass", data)["state"], "sealed")
         return data, rows, other
 
+    def test_sealed_outsider_before_round(self):
+        data = self.final_review()
+        handoff, conclusion = data["checked_comments"]
+        other = self.outsider(self.comment(3, "外人留言"))
+        edited = dict(conclusion, body=conclusion["body"] + " 改過", updated_at="2026-01-03T00:00:00Z")
+        self.update_first(comments=3)
+        (self.base/"comments").write_text(json.dumps([handoff, edited, other]))
+        self.assertEqual(self.run_gate("seal_pass", dict(data, checked_comments=[handoff, edited, other]),
+                                       ok=False), {"stop": "external_comment"})
+        self.assertNotEqual(self.run_gate("seal_pass", dict(data, checked_comments=[handoff, edited]),
+                                          ok=False), {"stop": "external_comment"})
+
     def test_sealed_outsider_added(self):
         data, rows, other = self.sealed_outsider()
         self.update_first(comments=4)

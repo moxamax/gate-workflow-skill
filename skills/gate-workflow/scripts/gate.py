@@ -1199,10 +1199,10 @@ def seal_pass(root, repo, data, timeout):
     context = review["context"]
     with ledger(root, timeout) as (db, lock):
         bind_work(db, root, repo, data)
-    result = comparison.run(sys.modules[__name__], root, repo, data, timeout, formal=True)
-    require(result["step"] in ("deliver", "open_pr", "wait_merge", "merged"), "missing_pass")
     rows = checked_comments(data)
     reject_outsiders(repo, ticket["issue"], rows, data["body"])
+    result = comparison.run(sys.modules[__name__], root, repo, data, timeout, formal=True)
+    require(result["step"] in ("deliver", "open_pr", "wait_merge", "merged"), "missing_pass")
     with ledger(root, timeout) as (db, lock):
         bind_work(db, root, repo, data)
         last, history = rounds_proof(root, repo, ticket["issue"])
