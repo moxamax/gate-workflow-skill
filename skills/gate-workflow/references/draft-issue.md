@@ -36,7 +36,7 @@
    python3 -B "$skill/scripts/gate.py" --root "$root" lint_body < "$request"
    ```
 
-   私有請求只放 `{"body": "<完整內文>"}`。回 `ok` 才送審；回 `invalid_layout` 時依 errors
+   私有請求只放 `{"body": "<完整內文>"}`。回 `ok` 才送審，並把這次結果附給審查者；回 `invalid_layout` 時依 errors
    的 Gate 編號與代碼修好版面再重跑，不送審、不交使用者核准。代碼：`no_gates` 沒有 Gate
    勾選行、`gate_order` 編號沒從 1 連號、`no_cases` 該段沒有案例、`foreign_case` 混入別的
    Gate 或格式不符的案例、`duplicate_case` 同段重複、`checked_after_open` 未勾選的 Gate
