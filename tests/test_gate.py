@@ -614,6 +614,12 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.run_gate("direct", again, root=self.main)["state"], "claimed")
         self.run_gate("bind_work", dict(ticket=self.ticket, role="A"))
         self.assertEqual(self.early_record(), [[1]])
+        end = dict(ticket=self.ticket, worker="41", state="ended_unavailable", source="exit",
+                   check=self.exit_check())
+        self.run_gate("receipt", end, root=self.main)
+        resume = dict(ticket=self.ticket, targets=self.targets, source="again", worker="new")
+        self.assertTrue(self.run_gate("resume", resume, root=self.main)["begin"])
+        self.assertEqual(self.early_record(), [[1]])
         self.update_first(body=EARLY.format(gate=1) + TWO_GATES)
         terms = self.main / ".git/gate-workflow/private-terms.txt"
         terms.write_text("BlueExample\n")
