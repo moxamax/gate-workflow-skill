@@ -3,6 +3,8 @@
 只供已接手的 flow 2 Agent A。依[工作區](development.md)先 bind_work。每個動作用安裝目錄的
 `python3 -B "$skill/scripts/gate.py" --root "$root" "$action" < "$request"`，root 是受驗工作區。
 私有 JSON、回執、證據與判讀留在本機。任何 pending、失敗或不明結果都先停派，查核原紀錄。
+交接留言或 separate 留言是 external 時，review_open、review_prompt 回 pending；
+回 pending 時先用 [comment_index](comments.md) 查這些留言是不是 external。
 工具不寫留言、不傳訊息、不啟動 B。回合和定位不代表已經派出。
 
 ## A 核實下一步

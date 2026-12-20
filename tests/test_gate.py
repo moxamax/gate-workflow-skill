@@ -3510,3 +3510,196 @@ elif payload:"""))
         for i in (0, 2):
             self.assertEqual(new[i], dict(old[i], external=[]))
 
+
+    def outsider(self, row, association="NONE"):
+        return dict(row, author_association=association, user={"login": "visitor-z"})
+
+    def rounds(self):
+        path = self.main / ".git/gate-workflow/reviews.sqlite3"
+        if not path.exists():
+            return []
+        with closing(sqlite3.connect(path)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='rounds'").fetchone():
+                return []
+            return db.execute("SELECT token, result FROM rounds ORDER BY seq").fetchall()
+
+    def routed_start(self):
+        self.bound_topic()
+        data = self.routing()
+        self.context = dict(issue=41, gate=1, worktree=str(self.root), handoff=1,
+                            bases=dict(gate=self.base_sha, integration=self.base_sha),
+                            **self.run_gate("candidate", {}))
+        data.update(context=self.context, request="one")
+        return data
+
+    def test_routed_external_handoff(self):
+        data = self.routed_start()
+        handoff = data["handoff"]
+        (self.base/"comments").write_text(json.dumps([self.outsider(handoff)]))
+        self.assertEqual(self.run_gate("review_open", data), {"state": "pending"})
+        self.assertEqual(self.rounds(), [])
+        (self.base/"comments").write_text(json.dumps([handoff]))
+        opened = self.run_gate("review_open", data)
+        prompt = dict(data, round=opened["round"])
+        expected = self.run_gate("review_prompt", prompt)
+        self.assertIsInstance(expected, str)
+        (self.base/"comments").write_text(json.dumps([self.outsider(handoff)]))
+        self.assertEqual(self.run_gate("review_prompt", prompt), {"state": "pending"})
+        (self.base/"comments").write_text(json.dumps([handoff]))
+        self.assertEqual(self.run_gate("review_prompt", prompt), expected)
+        self.update_first(comments=2)
+        (self.base/"comments").write_text(json.dumps([handoff, self.outsider(self.comment(2, "外人"))]))
+        self.assertEqual(self.run_gate("review_prompt", prompt), expected)
+        self.assertEqual(self.run_gate("review_open", data), opened)
+
+    def test_routed_external_separate(self):
+        self.bound_topic()
+        start = self.routing()
+        self.context = dict(issue=41, gate=1, worktree=str(self.root), handoff=1,
+                            bases=dict(gate=self.base_sha, integration=self.base_sha),
+                            **self.run_gate("candidate", {}))
+        start.update(context=self.context, handoff=self.comment(1))
+        (self.base/"comments").write_text(json.dumps([start["handoff"]]))
+        report = self.observed(start, ["驗收受阻", "REWORK"])
+        prior = self.context["head"]
+        self.commit("fix")
+        data = self.comparison(report=report)
+        ctx = dict(self.context, handoff=4, bases=dict(gate=self.base_sha, integration=prior),
+                   **self.run_gate("candidate", {}))
+        separate = self.comment(3, "SPLIT https://github.com/example/demo/issues/41#issuecomment-2")
+        data.update(context=ctx, request="fixed", origin=self.base_sha, impact="known", restored="checked",
+                    handoff=self.comment(4), separate=dict(separate, scope="integration"))
+        self.update_first(comments=4)
+        rows = [start["handoff"], report["comment"], separate, data["handoff"]]
+        (self.base/"comments").write_text(json.dumps(rows[:2] + [self.outsider(separate)] + rows[3:]))
+        count = len(self.rounds())
+        self.assertEqual(self.run_gate("review_open", data), {"state": "pending"})
+        self.assertEqual(len(self.rounds()), count)
+        (self.base/"comments").write_text(json.dumps(rows))
+        self.assertEqual(self.run_gate("review_open", data)["state"], "opened")
+
+    def test_record_external_conclusion(self):
+        start = self.routed_start()
+        start["handoff"] = self.comment(1)
+        (self.base/"comments").write_text(json.dumps([start["handoff"]]))
+        report = self.review_report(start)
+        rows = [report["handoff"], report["comment"]]
+        (self.base/"comments").write_text(json.dumps([rows[0], self.outsider(rows[1], "CONTRIBUTOR")]))
+        self.assertEqual(self.run_gate("review_record", report), {"state": "pending"})
+        self.assertEqual([result for _, result in self.rounds()], [None])
+        (self.base/"comments").write_text(json.dumps([self.outsider(rows[0]), rows[1]]))
+        self.assertEqual(self.run_gate("review_record", report), {"state": "pending"})
+        (self.base/"comments").write_text(json.dumps(rows))
+        recorded = self.run_gate("review_record", report)
+        self.assertEqual(recorded, dict(state="recorded", returns=1, reworks=1))
+        data = self.comparison(report=report)
+        compared = self.run_gate("review_compare", data)
+        self.assertEqual(compared["step"], "fix")
+        (self.base/"comments").write_text(json.dumps([rows[0], self.outsider(rows[1])]))
+        self.assertEqual(self.run_gate("review_record", report), recorded)
+        self.assertEqual(self.run_gate("review_compare", data), compared)
+
+    def sealed_outsider(self):
+        data = self.final_review()
+        rows = data["checked_comments"]
+        other = self.outsider(self.comment(3, "外人留言"))
+        self.update_first(comments=3)
+        (self.base/"comments").write_text(json.dumps(rows + [other]))
+        self.assertEqual(self.run_gate("seal_pass", dict(data, checked_comments=rows + [other]), ok=False),
+                         {"stop": "external_comment"})
+        self.assertEqual(self.run_gate("seal_pass", data)["state"], "sealed")
+        return data, rows, other
+
+    def test_sealed_outsider_added(self):
+        data, rows, other = self.sealed_outsider()
+        self.update_first(comments=4)
+        (self.base/"comments").write_text(json.dumps(rows + [other, self.outsider(self.comment(4, "又一則"))]))
+        self.assertTrue(self.run_gate("land", self.landing(41, self.root))["run"])
+
+    def test_sealed_outsider_edited(self):
+        data, rows, other = self.sealed_outsider()
+        edited = dict(other, body="改過", updated_at="2026-01-03T00:00:00Z")
+        (self.base/"comments").write_text(json.dumps(rows + [edited]))
+        self.assertTrue(self.run_gate("land", self.landing(41, self.root))["run"])
+
+    def test_sealed_outsider_deleted(self):
+        data, rows, other = self.sealed_outsider()
+        self.update_first(comments=2)
+        (self.base/"comments").write_text(json.dumps(rows))
+        self.assertTrue(self.run_gate("land", self.landing(41, self.root))["run"])
+
+    def test_sealed_collaborator_added(self):
+        data, rows, other = self.sealed_outsider()
+        added = self.comment(4, "協作者補充")
+        self.update_first(comments=4)
+        (self.base/"comments").write_text(json.dumps(rows + [other, added]))
+        req = self.landing(41, self.root)
+        self.assertEqual(self.run_gate("land", req, ok=False), {"stop": "check_comments"})
+        ack = dict(role="A", ticket=self.ticket, source="checked addition", round=data["review"]["round"],
+                   checked_comments=rows + [other, added])
+        self.assertEqual(self.run_gate("ack_comments", ack, ok=False), {"stop": "external_comment"})
+        self.assertEqual(self.run_gate("ack_comments", dict(ack, checked_comments=rows + [added])),
+                         {"state": "checked"})
+        self.assertTrue(self.run_gate("land", req)["run"])
+
+    def test_sealed_author_demoted(self):
+        data = self.final_review()
+        rows = data["checked_comments"]
+        member = self.comment(3, "協作者補充")
+        self.update_first(comments=3)
+        (self.base/"comments").write_text(json.dumps(rows + [member]))
+        self.assertEqual(self.run_gate("seal_pass", dict(data, checked_comments=rows + [member]))["state"],
+                         "sealed")
+        (self.base/"comments").write_text(json.dumps(rows + [self.outsider(member)]))
+        req = self.landing(41, self.root)
+        self.run_gate("land", req, ok=False)
+        ack = dict(role="A", ticket=self.ticket, source="checked", round=data["review"]["round"],
+                   checked_comments=rows)
+        self.run_gate("ack_comments", ack, ok=False)
+        self.assertEqual(self.run_gate("ack_comments", dict(ack, checked_comments=rows + [member]), ok=False),
+                         {"stop": "external_comment"})
+        self.run_gate("land", req, ok=False)
+        self.assertEqual(self.run_gate("seal_pass", data)["state"], "sealed")
+        self.assertTrue(self.run_gate("land", req)["run"])
+
+    def test_old_seal_upgrade(self):
+        data = self.final_review()
+        current, self.cli = self.cli, self.archived_cli(BEFORE_EXTERNAL)
+        self.assertEqual(self.run_gate("seal_pass", data)["state"], "sealed")
+        self.cli = current
+        self.assertTrue(self.run_gate("land", self.landing(41, self.root))["run"])
+
+    def test_old_seal_with_outsider(self):
+        data = self.final_review()
+        rows = data["checked_comments"]
+        other = self.outsider(self.comment(3, "外人留言"))
+        self.update_first(comments=3)
+        (self.base/"comments").write_text(json.dumps(rows + [other]))
+        current, self.cli = self.cli, self.archived_cli(BEFORE_EXTERNAL)
+        self.assertEqual(self.run_gate("seal_pass", dict(data, checked_comments=rows + [other]))["state"],
+                         "sealed")
+        self.cli = current
+        req = self.landing(41, self.root)
+        self.assertEqual(self.run_gate("land", req, ok=False), {"stop": "check_comments"})
+        self.assertEqual(self.run_gate("seal_pass", data)["state"], "sealed")
+        self.assertTrue(self.run_gate("land", req)["run"])
+
+    def test_old_round_with_outsider(self):
+        data = self.routed_start()
+        self.update_first(comments=2)
+        (self.base/"comments").write_text(json.dumps([data["handoff"], self.outsider(self.comment(2, "外人"))]))
+        current, self.cli = self.cli, self.archived_cli(BEFORE_EXTERNAL)
+        opened = self.run_gate("review_open", data)
+        self.assertEqual(opened["state"], "opened")
+        self.cli = current
+        prompt = self.run_gate("review_prompt", dict(data, round=opened["round"]))
+        self.assertIsInstance(prompt, str)
+        self.assertEqual(self.run_gate("review_open", data), opened)
+        replaced = self.run_gate("review_open", dict(data, request="two", replaces=dict(
+            round=opened["round"], receipt=None, source="never dispatched")))
+        self.assertEqual(replaced["state"], "opened")
+        self.assertNotEqual(replaced["round"], opened["round"])
+        self.assertEqual(self.run_gate("review_prompt", dict(data, request="two", round=replaced["round"],
+                                                             replaces=dict(round=opened["round"], receipt=None,
+                                                                           source="never dispatched"))),
+                         prompt)

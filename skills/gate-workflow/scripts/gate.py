@@ -1139,8 +1139,17 @@ def bind_work(db, root, repo, data):
 
 
 def discussion_proof(repo, issue, body):
-    rows = comments(repo, dict(role="A", issue=issue, body=body))
-    return digest(rows)
+    rows, authors = discussion(repo, dict(role="A", issue=issue, body=body))
+    external = outsiders(authors)
+    return digest({key: row for key, row in rows.items() if key not in external})
+
+
+def reject_outsiders(repo, issue, rows, body=None):
+    """Stop when A lists an external comment as checked."""
+    if body is None:
+        body = read(repo, f"issues/{issue}")["body"]
+    _, authors = discussion(repo, dict(role="A", issue=issue, body=body))
+    require(not set(rows) & set(outsiders(authors)), "external_comment")
 
 
 def rounds_proof(root, repo, issue):
@@ -1171,9 +1180,10 @@ def acknowledge(db, root, repo, data):
             and data["role"] == "A" and ticket == progress(db, binding(db, repo, issue), row)["ticket"],
             "wrong_attempt")
     seal = json.loads(row["seal"])
+    rows = checked_comments(data)
+    reject_outsiders(repo, issue, rows)
     last, history = rounds_proof(root, repo, issue)
     require(history == seal["history"] and last["token"] == data["round"], "changed_round")
-    rows = checked_comments(data)
     require(digest({i: rows[i] for i in seal["ids"]}) == seal["comments"], "changed_comment")
     seal.update(ids=sorted(rows), comments=digest(rows), checked=digest(text(data["source"])))
     confirm_pass(root, dict(row, seal=json.dumps(seal)), seal["method"])
@@ -1192,6 +1202,7 @@ def seal_pass(root, repo, data, timeout):
     result = comparison.run(sys.modules[__name__], root, repo, data, timeout, formal=True)
     require(result["step"] in ("deliver", "open_pr", "wait_merge", "merged"), "missing_pass")
     rows = checked_comments(data)
+    reject_outsiders(repo, ticket["issue"], rows, data["body"])
     with ledger(root, timeout) as (db, lock):
         bind_work(db, root, repo, data)
         last, history = rounds_proof(root, repo, ticket["issue"])

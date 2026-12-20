@@ -40,8 +40,10 @@ def locate(g, root, repo, data, gate):
     check(bases and bases == context["bases"])
     for sha in bases.values():
         g.git(root, "merge-base", "--is-ancestor", sha, context["head"])
-    rows = g.comments(repo, dict(data, issue=ticket["issue"]))
+    rows, authors = g.discussion(repo, dict(data, issue=ticket["issue"]))
+    external = g.outsiders(authors)
     handoff = data["handoff"]
+    check(handoff["id"] not in external)
     check(handoff["id"] == context["handoff"] and rows[context["handoff"]] ==
           (g.text(handoff["updated_at"]), g.text(handoff["body"])))
     url = f'https://github.com/{repo}/issues/{ticket["issue"]}#issuecomment-'
@@ -58,6 +60,7 @@ def locate(g, root, repo, data, gate):
         previous = prior["comment"]["id"]
         if len(supplement) != len(bases):
             separate = data["separate"]
+            check(separate["id"] not in external)
             check(separate["scope"] in supplement and reviews.positive(separate["id"])
                   and previous < separate["id"] < handoff["id"]
                   and rows[separate["id"]] == (g.text(separate["updated_at"]), g.text(separate["body"]))
@@ -70,7 +73,8 @@ def locate(g, root, repo, data, gate):
     if "integration" in bases:
         parts.extend(f"{name} {context[name]}" for name in ("branch", "target", "tree"))
     parts.append(f'交接留言（第 3 步才讀）{url}{context["handoff"]}')
-    return "，".join(parts)+"。", rows
+    trusted = {key: row for key, row in rows.items() if key not in external}
+    return "，".join(parts)+"。", rows, trusted
 
 
 def run(g, root, repo, action, data, timeout):
@@ -124,14 +128,17 @@ def run(g, root, repo, action, data, timeout):
             check(step in ("handoff", "integration", "supplement", "candidate"))
         gate = result["gate"]
     check(data["facts"]["prepared"] and data["facts"]["verified"])
-    prompt, rows = locate(g, root, repo, data, gate)
-    proof = g.digest([{k: v for k, v in data.items() if k not in ("round", "request", "replaces")}, rows])
+    prompt, rows, trusted = locate(g, root, repo, data, gate)
+    fields = {k: v for k, v in data.items() if k not in ("round", "request", "replaces")}
+    proof = g.digest([fields, trusted])
+    # Rounds opened before external comments were left out stored the proof over every comment.
+    proofs = (proof, g.digest([fields, rows]))
     if existing or replacing:
         with reviews.history(g, root, repo, data, timeout) as db:
             check(before == reviews.snapshot(db, issue))
             check(set(rulings.status(db, issue, before)["held"]) <= {"delivery"})
             saved = db.execute("SELECT proof FROM locators WHERE token=?", (row["token"],)).fetchone()
-            check(saved and saved["proof"] == proof)
+            check(saved and saved["proof"] in proofs)
         if action == "review_prompt":
             check(data["round"] == row["token"])
             return prompt

@@ -54,6 +54,8 @@ integration 作鍵，只列本輪受驗範圍，各填實際 base，補驗填補
    flow 2 逐側核對案例編號。版本或內文變動時重做交接，不把原回報當成新版本結論。
    recorded 的 returns、reworks 為本關累計退件和 REWORK，合派一次只加一輪。
    修正換 head 保留前輪，收到時已失效或不獨立不加次。重送原資料不重計。
+   首次寫入時交接或結論留言是 external 就回 pending，不寫入。回 pending 時先用
+   [comment_index](comments.md) 查交接、結論留言是不是 external。
 
 工具在共用 Git 目錄的 gate-workflow/reviews.sqlite3 只留定位、摘要和計數所需分類。
 flow 2 的正式動作也核對此檔及[本機裁決](routing.md)。回讀使用留言索引相同的分頁與指紋方法，在鎖外查 GitHub，

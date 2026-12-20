@@ -93,7 +93,7 @@ def run(g, root, repo, action, data, timeout, *, route=None):
     if action == "review_record":
         with history(g, root, repo, data, timeout) as db:
             before = snapshot(db, issue)
-        rows = g.comments(repo, dict(data, issue=ticket["issue"]))
+        rows, authors = g.discussion(repo, dict(data, issue=ticket["issue"]))
         current = (g.git(root, "rev-parse", "HEAD") == context["head"]
                    and not g.git(root, "status", "--porcelain"))
         if current and "integration" in context["bases"]:
@@ -152,7 +152,7 @@ def run(g, root, repo, action, data, timeout, *, route=None):
                         proof, row["token"]))
             return dict(state="ready")
         check(row["receipt"] == g.digest(receipt))
-        return record(g, db, row, data, rows, current, before)
+        return record(g, db, row, data, rows, current, before, g.outsiders(authors))
 
 
 def snapshot(db, issue):
@@ -184,7 +184,7 @@ def effect(report, current):
     return "trim" if "TRIM" in verdicts else "skip"
 
 
-def record(g, db, row, data, rows, current, before):
+def record(g, db, row, data, rows, current, before, external=()):
     report, receipt = data["report"], data["receipt"]
     check(report["context"] == data["context"] and type(data["current"]) is bool)
     check(all(report[k] == receipt[k] for k in ("dispatch", "worker", "targets")))
@@ -198,6 +198,8 @@ def record(g, db, row, data, rows, current, before):
     if row["result"]:
         check(row["result"] == proof)
     else:
+        # Only a first write takes this round's handoff and conclusion; replays keep their result.
+        check(handoff not in external and comment not in external)
         check(before == after and row["seq"] == after[-1]["seq"])
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='locators'").fetchone():
             locator = db.execute("SELECT * FROM locators WHERE token=?", (row["token"],)).fetchone()
