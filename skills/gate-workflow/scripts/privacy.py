@@ -104,6 +104,11 @@ def github(root, repo, data, private):
         if not isinstance(value, str) or not value.strip():
             raise Blocked("invalid_input")
         check(value, private)
+    if action == "issue":
+        # Approved independent drafts only: the same layout rules as gate.py lint_body.
+        from comparison import lint
+        if lint(data["body"]):
+            raise Blocked("invalid_layout")
     # No second read of a mutable message file between checking and sending.
     command = ["gh", "api", "--hostname", "github.com", "repos/" + repo + "/" + route,
                "--method", method, "--input", "-"]

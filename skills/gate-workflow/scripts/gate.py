@@ -99,6 +99,11 @@ def present(repo, draft, identity, version, existing=None):
         marker = f"計畫 {identity} / v{original or version} / {i}"
         body = text(issue["body"])
         require(not re.search(r"(?m)^計畫 [a-f0-9-]{36} / v\d+ / \d+", body), "duplicate_marker")
+        if not original:
+            # Only issues that are not created yet; recovering an old body must still work.
+            import comparison
+            errors = comparison.lint(body)
+            require(not errors, dict(stop="invalid_layout", issue=i, errors=errors))
         items.append(dict(issue, body=body + "\n" + marker))
         label = f"{i}. {issue['title']}"
         if len(issues) > 1:
@@ -1498,6 +1503,14 @@ def resource(db, root, repo, action, data):
 
 
 def run(root, action, data, timeout):
+    if action == "lint_body":
+        require(isinstance(data, dict) and set(data) == {"body"}, "unexpected_fields")
+        import comparison
+        body = text(data["body"])
+        errors = comparison.lint(body)
+        require(not errors, dict(stop="invalid_layout", errors=errors))
+        gates = comparison.layout(body)[0]
+        return dict(state="ok", gates=[{k: g[k] for k in ("number", "checked", "cases")} for g in gates])
     routed = ("review_next", "review_prompt", "review_open", "register_snapshot", "ruling_status", "review_ruling")
     if action in routed or action in ("review_ready", "review_record", "review_compare"):
         try:

@@ -26,7 +26,8 @@ import json, sys
 args = sys.argv[1:]
 flags = Path(__file__).parent
 if "--input" in args:
-    Path("write").write_text(json.dumps([args, json.load(sys.stdin)]))
+    with Path("write").open("a") as log:
+        print(json.dumps([args, json.load(sys.stdin)]), file=log)
     print('{"number":8,"id":123}')
 elif args[3]=="graphql" and "object(oid:" in args[-1]:
     print(json.dumps(dict(data=dict(repository=dict(old0={} if Path("still-live").exists() else None)))))
@@ -127,6 +128,23 @@ else:
                         dict(action="issue", title="ok", body="ok", labels=["other"])):
             self.call("github", payload, False)
             self.assertFalse(self.post.exists())
+
+    def test_issue_requires_gate_layout(self):
+        good = "## Gates\n\n- [ ] Gate 1：清單（PASS commit：待填）\n  - G1-AC1 列出一項\n"
+        for body in ("沒有 Gate", "- [ ] Gate 1：清單\n- [ ] Gate 2：篩選\n\n### Gate 1\n- G1-AC1 列出\n"):
+            result = self.call("github", dict(action="issue", title="ok", body=body), False)
+            self.assertEqual(result, dict(stop="privacy_blocked", category="invalid_layout"))
+            self.assertFalse(self.post.exists())
+        result = self.call("github", dict(action="issue", title="ok", body="BlueExample 沒有 Gate"), False)
+        self.assertEqual(result["category"], "private_term")
+        self.assertFalse(self.post.exists())
+        self.assertEqual(self.call("github", dict(action="issue", title="ok", body=good))["number"], 8)
+        writes = [json.loads(line) for line in self.post.read_text().splitlines()]
+        self.assertEqual(len(writes), 1)
+        self.assertIn("repos/example/demo/issues", writes[0][0])
+        self.assertEqual(writes[0][1], dict(title="ok", body=good))
+        self.call("github", dict(action="edit", number=8, body="- [x] Gate 1：清單\n  - G1-AC1 列出一項\n"))
+        self.assertEqual(len(self.post.read_text().splitlines()), 2)
 
     def test_audit_checks_live_edits_and_alerts(self):
         head = self.git("rev-parse", "HEAD")

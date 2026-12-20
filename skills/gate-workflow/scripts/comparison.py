@@ -17,28 +17,62 @@ def policy(g, body, plan, name, labels, default):
     check((found or [default]) == [value])
 
 
+def layout(body):
+    """Split a body at its Gate checkboxes. Every Gate runs to the next one or the end."""
+    sections = re.split(r"(?m)^[ \t]*[-*] \[([ xX])\]\s+Gate\s+(\d+)\b", body.replace("\r\n", "\n"))
+    gates, errors = [], []
+
+    def fail(gate, reason):
+        if dict(gate=gate, reason=reason) not in errors:
+            errors.append(dict(gate=gate, reason=reason))
+
+    if len(sections) == 1:
+        fail(None, "no_gates")
+    opened = False
+    for n in range(1, len(sections) // 3 + 1):
+        mark, number, section = sections[3*n-2:3*n+1]
+        checked = mark.lower() == "x"
+        if number != str(n):
+            fail(n, "gate_order")
+        cases = re.findall(r"\bG\d+-AC\d+\b", section)
+        if not cases:
+            fail(n, "no_cases")
+        if not all(re.fullmatch(f"G{n}-AC[1-9][0-9]*", c) for c in cases):
+            fail(n, "foreign_case")
+        if len(cases) != len(set(cases)):
+            fail(n, "duplicate_case")
+        versions = re.findall(r"(PASS|自驗)(?:\s+commit)?[\s：:\x60]+([a-f0-9]{40})\b", section)
+        if checked and opened:
+            fail(n, "checked_after_open")
+        if len(versions) != (1 if checked else 0):
+            fail(n, "commit_mismatch")
+        opened = opened or not checked
+        gates.append(dict(number=n, checked=checked, cases=cases, versions=versions))
+    return gates, errors
+
+
+def lint(body):
+    """Errors a new issue body must not have. Created issues keep using verify_plan."""
+    return layout(body)[1]
+
+
 def verify_plan(g, body, plan):
     g.text(plan["approved"])
     check(set(plan["overrides"]) <= {"cadence", "method"})
     policy(g, body, plan, "cadence", {"final": "只做最終整合驗收", "each": "逐 Gate 驗收"}, "final")
     policy(g, body, plan, "method", {"merge": "直接合併", "pr": "PR 交付"}, "merge")
-    sections = re.split(r"(?m)^[ \t]*[-*] \[([ xX])\]\s+Gate\s+(\d+)\b", body)
+    found, errors = layout(body)
     gates = plan["gates"]
-    check(isinstance(gates, list) and gates and len(sections) == 1 + 3 * len(gates))
+    check(isinstance(gates, list) and gates and len(found) == len(gates) and not errors)
     first = None
-    for n, item in enumerate(gates, 1):
-        mark, number, section = sections[3*n-2:3*n+1]
-        check(positive(item["number"]) and item["number"] == n and number == str(n))
-        check(item["checked"] is (mark.lower() == "x"))
-        cases = re.findall(r"\bG\d+-AC\d+\b", section)
-        check(cases == item["cases"] and cases and len(cases) == len(set(cases))
-              and all(re.fullmatch(f"G{n}-AC[1-9][0-9]*", c) for c in cases))
-        versions = re.findall(r"(PASS|自驗)(?:\s+commit)?[\s：:\x60]+([a-f0-9]{40})\b", section)
+    for n, (item, gate) in enumerate(zip(gates, found), 1):
+        check(positive(item["number"]) and item["number"] == n)
+        check(item["checked"] is gate["checked"] and gate["cases"] == item["cases"])
         if item["checked"]:
             kind = "PASS" if plan["cadence"] == "each" or n == len(gates) else "自驗"
-            check(first is None and item["kind"] == kind and versions == [(kind, item["commit"])])
+            check(item["kind"] == kind and gate["versions"] == [(kind, item["commit"])])
         else:
-            check(item["kind"] is None and item["commit"] is None and not versions)
+            check(item["kind"] is None and item["commit"] is None)
             first = first or n
     return first or len(gates)
 

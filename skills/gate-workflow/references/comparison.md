@@ -51,7 +51,8 @@ python3 -c 'import hashlib,json,sys; b=json.load(sys.stdin)["body"].replace("\r\
   例如內文未寫節奏、專案要求逐關時，plan.cadence 和 overrides.cadence.value
   都填 each，兩者不同會回 pending。不能自行推測。
 - gates 從 1 依序列出全部 Gate。每項含 number、checked、kind、commit、cases。
-  比對 `- [x] Gate 1` 形式的標題，完成時 kind 填 PASS 或自驗，commit 填對應完整
+  Gate 與案例依 [draft-issue.md](draft-issue.md) 第 6 步的版面讀取，可先用該檔第 5 步的
+  `lint_body` 取得每關的編號、勾選與案例。完成時 kind 填 PASS 或自驗，commit 填對應完整
   小寫 SHA，未完成兩者都填 null。cases 按內文列出該關的 G1-AC1 等編號。
   不支援的格式、欄位缺漏、編號矛盾或與來源不符均待核對，不為比對改寫 issue。
 - 回傳 gate 是首個未完成關，全勾時仍查最後關的整合 PASS。step、returns、

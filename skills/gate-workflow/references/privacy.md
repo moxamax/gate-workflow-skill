@@ -40,7 +40,7 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
 
 | action | 其餘欄位 |
 | --- | --- |
-| `issue` | title、body。只供已核准的獨立草擬建單。 |
+| `issue` | title、body。只供已核准的獨立草擬建單。送出前另核對 Gate 版面，攔下時類別為 `invalid_layout`，用 `gate.py lint_body` 看細節；修版面會改到已核准的內文，須依 [draft-issue.md](draft-issue.md) 第 6 步重新取得核准。 |
 | `edit` | number 為 issue 編號，另給要改的 title、body 或 state（open／closed）。 |
 | `comment` | number 為 issue 或 PR 編號，另給 body。 |
 | `edit-comment` | number 為留言 ID，另給 body。 |

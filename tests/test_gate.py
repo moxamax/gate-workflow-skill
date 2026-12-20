@@ -77,6 +77,11 @@ print(json.dumps(result))
 
 
 SKILL = Path(__file__).resolve().parents[1] / "skills/gate-workflow"
+DRAFT_BODY = "- [ ] Gate 1：顯示清單（PASS commit：待填）\r\n  - G1-AC1  列出一項\r\n"
+# Gate checkboxes grouped together and cases in later sections: the layout gate.py cannot read.
+GROUPED = ("## Gates\n\n- [ ] Gate 1：抽題（PASS commit：待填）\n- [ ] Gate 2：整局（PASS commit：待填）\n"
+           "- [ ] Gate 3：動畫（PASS commit：待填）\n\n### Gate 1\n- G1-AC1 抽一次\n\n### Gate 2\n"
+           "- G2-AC1 重抽\n\n### Gate 3\n- G3-AC1 轉動\n\n## 測試邊界\n- 對應 G1-AC1、G2-AC1\n")
 
 
 class GateTest(unittest.TestCase):
@@ -102,7 +107,7 @@ class GateTest(unittest.TestCase):
         self.draft = dict(summary="挑出待決定項目", preview="2", delivery="直接合併",
                           cadence="最終整合驗收", push="不部署", exceptions="無",
                           permissions="不部署", roles={"A": "Codex"},
-                          issues=[dict(title="顯示清單", body="G1-AC1  列出一項\r\n")])
+                          issues=[dict(title="顯示清單", body=DRAFT_BODY)])
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root,
@@ -123,7 +128,7 @@ class GateTest(unittest.TestCase):
         self.assertIn("只建單", plan["summary"])
         self.assertIn("不部署", plan["summary"])
         self.assertEqual(plan["issues"][0]["body"],
-                         f"G1-AC1  列出一項\n\n計畫 {plan['id']} / v1 / 1")
+                         DRAFT_BODY.replace("\r\n", "\n") + f"\n計畫 {plan['id']} / v1 / 1")
         self.assertEqual(self.git("status", "--porcelain"), "")
 
     def approve(self, plan, **fields):
@@ -361,6 +366,76 @@ class GateTest(unittest.TestCase):
         self.run_gate("show", dict(self.draft, issues=self.draft["issues"] * 2), ok=False)
         self.assertFalse(self.requests())
 
+    def lint(self, body, ok=True):
+        return self.run_gate("lint_body", dict(body=body), ok=ok, root=self.base)
+
+    def test_lint_body_matches_snapshot(self):
+        self.review_start()
+        data = self.comparison(3, 1, each=False)
+        result = self.lint(data["body"])
+        self.assertEqual(result["state"], "ok")
+        self.assertEqual(result["gates"], [{k: g[k] for k in ("number", "checked", "cases")}
+                                           for g in data["plan"]["gates"]])
+        data["guess"]["step"] = "self"
+        self.assertEqual(self.run_gate("review_compare", data)["state"], "same")
+
+    def test_lint_body_errors(self):
+        result = self.lint(GROUPED, ok=False)
+        self.assertEqual(result["stop"], "invalid_layout")
+        for error in (dict(gate=1, reason="no_cases"), dict(gate=2, reason="no_cases"),
+                      dict(gate=3, reason="foreign_case")):
+            self.assertIn(error, result["errors"])
+        self.assertEqual(result["errors"].count(dict(gate=3, reason="foreign_case")), 1)
+        self.assertNotIn("抽題", json.dumps(result, ensure_ascii=False))
+        gate = "- [{}] Gate {}：標題{}\n"
+        sha = "a" * 40
+        for body, error in [
+                ("沒有勾選行", dict(gate=None, reason="no_gates")),
+                (gate.format(" ", 2, "") + "  - G1-AC1 x\n", dict(gate=1, reason="gate_order")),
+                (gate.format(" ", 1, "") + "  - G1-AC1 x\n  - G1-AC1 y\n", dict(gate=1, reason="duplicate_case")),
+                (gate.format(" ", 1, "") + "  - G1-AC0 x\n", dict(gate=1, reason="foreign_case")),
+                (gate.format(" ", 1, "") + "  - G1-AC01 x\n", dict(gate=1, reason="foreign_case")),
+                (gate.format(" ", 1, "") + "  - G1-AC1 x\n" + gate.format("x", 2, f"（PASS commit：{sha}）")
+                 + "  - G2-AC1 y\n", dict(gate=2, reason="checked_after_open")),
+                (gate.format("x", 1, "") + "  - G1-AC1 x\n", dict(gate=1, reason="commit_mismatch")),
+                (gate.format(" ", 1, f"（PASS commit：{sha}）") + "  - G1-AC1 x\n",
+                 dict(gate=1, reason="commit_mismatch"))]:
+            self.assertIn(error, self.lint(body, ok=False)["errors"], body)
+        self.assertEqual(self.lint("  ", ok=False), dict(stop="missing_text"))
+        self.lint(GROUPED.replace("Gate 3", "Gate 9"), ok=False)
+
+    def test_show_rejects_layout(self):
+        bad = dict(self.draft, issues=[dict(title="抽題", body=GROUPED)])
+        self.assertEqual(self.run_gate("show", bad, ok=False)["issue"], 1)
+        plan = self.run_gate("show", self.draft)
+        failed = self.run_gate("revise", dict(plan=plan, draft=bad), ok=False)
+        self.assertEqual(failed["stop"], "invalid_layout")
+        self.assertIn(dict(gate=1, reason="no_cases"), failed["errors"])
+        self.approve(plan)
+        draft = self.batch(2)
+        draft["issues"][1]["body"] = GROUPED
+        self.assertEqual(self.run_gate("show", draft, ok=False)["issue"], 2)
+        self.assertFalse(self.requests())
+
+    def test_recover_checks_only_new_issues(self):
+        draft = self.batch(2)
+        data = self.batch_confirm(draft, "create")
+        self.run_gate("step", data)
+        bad = self.batch(2)
+        bad["issues"][1]["body"] = GROUPED
+        self.assertEqual(self.run_gate("revise", dict(data, draft=bad), ok=False)["issue"], 2)
+        self.database().unlink()
+        self.assertEqual(self.run_gate("recover", dict(data, draft=bad), ok=False)["issue"], 2)
+        fresh = dict(repo="example/demo", id="00000000-0000-4000-8000-000000000001", version=1)
+        self.assertEqual(self.run_gate("recover", dict(plan=fresh, draft=bad), ok=False)["issue"], 2)
+        old = dict(self.draft, issues=[dict(title="舊版面", body=GROUPED)])
+        identity = "00000000-0000-4000-8000-000000000002"
+        created = dict(title="舊版面", body=GROUPED + f"\n計畫 {identity} / v1 / 1", number=13, state="open")
+        self.remote.write_text(json.dumps([created]))
+        recovered = self.run_gate("recover", dict(plan=dict(fresh, id=identity), draft=old))
+        self.assertEqual(recovered["issues"][0]["body"], created["body"])
+        self.assertEqual(len(self.posts()), 1)
+
     def test_lost_receipt(self):
         plan = self.ready()
         self.run_gate("step", dict(plan=plan), EDIT="1", ok=False)
@@ -538,7 +613,7 @@ class GateTest(unittest.TestCase):
 
     def batch(self, count=3):
         return dict(self.start_draft(), issues=[
-            dict(number=i, title=f"交付 {i}", body=f"案例 {i}", method="merge",
+            dict(number=i, title=f"交付 {i}", body=f"- [ ] Gate 1：交付 {i}（PASS commit：待填）\n  - G1-AC1 案例 {i}", method="merge",
                  depends=[i-1] if i > 1 else []) for i in range(1, count+1)])
 
 
