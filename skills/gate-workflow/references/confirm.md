@@ -45,6 +45,8 @@ Codex／Codex CLI、Gemini／Gemini CLI、Antigravity／agy、Grok。
 帳單、IAM、secrets、正式資料或獨立部署須在 permissions 逐項寫明環境、資料範圍、
 操作及此次一併授權，並符合專案規則才生效。只有需求描述時，缺的授權在操作前才問。
 推送觸發的部署及專案指定決定者照 [交付規則](delivery.md)。
+草稿有「驗收前推送」一節（見 [草擬規則](draft-issue.md) 第 4 步）時，push 欄寫出
+「Gate N 起驗收前推送 issue branch，觸發 <CI／預覽部署>」，N 是宣告中最小的 Gate。
 
 ## 工具契約
 
@@ -65,7 +67,7 @@ python3 "$skill/scripts/gate.py" --root "$root" "$action" < "$request"
   "preview": "2",
   "cadence": "最終整合驗收",
   "delivery": "通過後直接合併並推送",
-  "push": "推送只觸發 CI",
+  "push": "推送只觸發 CI（有驗收前推送時例如：Gate 1 起驗收前推送 issue branch，觸發 CI 與預覽部署）",
   "exceptions": "沒有額外核准項目",
   "permissions": "推送不觸發部署，無其他外部操作",
   "roles": {"A": "Codex"},

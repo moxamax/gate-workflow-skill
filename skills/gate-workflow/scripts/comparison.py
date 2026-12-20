@@ -52,9 +52,47 @@ def layout(body):
     return gates, errors
 
 
+GATE_LINE = re.compile(r"[ \t]*[-*] \[[ xX]\]\s+Gate\s+\d+\b")
+
+
+def early_push(body):
+    """Read the "驗收前推送" section: the Gates that may push the issue branch before the final PASS."""
+    lines = body.replace("\r\n", "\n").split("\n")
+    heads = [i for i, line in enumerate(lines) if re.fullmatch(r"## 驗收前推送[ \t]*", line)]
+    if not heads:
+        return [], []
+    first_gate = next((i for i, line in enumerate(lines) if GATE_LINE.match(line)), len(lines))
+    if len(heads) > 1 or heads[0] > first_gate:
+        return [], [dict(gate=None, reason="early_push_position")]
+    known = {gate["number"] for gate in layout(body)[0]}
+    gates, errors = [], []
+
+    def fail(gate, reason):
+        if dict(gate=gate, reason=reason) not in errors:
+            errors.append(dict(gate=gate, reason=reason))
+
+    for line in lines[heads[0] + 1:]:
+        if re.match(r"#{1,6}[ \t]", line) or GATE_LINE.match(line):
+            break
+        if not line.strip():
+            continue
+        match = re.match(r"- Gate ([1-9]\d*)[：:][ \t]*\S", line)
+        if not match:
+            fail(None, "early_push_format")
+            continue
+        number = int(match[1])
+        if number not in known or number in gates:
+            fail(number, "early_push_gate")
+        gates.append(number)
+    if not gates:
+        fail(None, "early_push_format")
+    return sorted(set(gates)), errors
+
+
 def lint(body):
     """Errors a new issue body must not have. Created issues keep using verify_plan."""
     gates, errors = layout(body)
+    errors += early_push(body)[1]
     errors += [dict(gate=gate["number"], reason="placeholder") for gate in gates
                if not gate["checked"] and not re.search(r"PASS\s*commit\s*[：:]?\s*待填", gate["line"])]
     return sorted(errors, key=lambda error: error["gate"] or 0)

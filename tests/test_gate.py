@@ -2,8 +2,10 @@
 from hashlib import sha256
 import json
 import os
+from contextlib import closing
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -84,6 +86,10 @@ DRAFT_BODY = "- [ ] Gate 1：顯示清單（PASS commit：待填）\r\n  - G1-AC
 GROUPED = ("## Gates\n\n- [ ] Gate 1：抽題（PASS commit：待填）\n- [ ] Gate 2：整局（PASS commit：待填）\n"
            "- [ ] Gate 3：動畫（PASS commit：待填）\n\n### Gate 1\n- G1-AC1 抽一次\n\n### Gate 2\n"
            "- G2-AC1 重抽\n\n### Gate 3\n- G3-AC1 轉動\n\n## 測試邊界\n- 對應 G1-AC1、G2-AC1\n")
+# An early push declaration ends at the next heading, so the Gates heading follows it.
+EARLY = "## 驗收前推送\n\n- Gate {gate}：push issue branch 觸發 CI；用遠端執行紀錄驗收。\n\n## Gates\n\n"
+TWO_GATES = ("- [ ] Gate 1：部署（PASS commit：待填）\n  - G1-AC1 看 CI\n"
+             "- [ ] Gate 2：預覽（PASS commit：待填）\n  - G2-AC1 看預覽\n")
 
 
 class GateTest(unittest.TestCase):
@@ -533,6 +539,170 @@ class GateTest(unittest.TestCase):
         plan = self.run_gate("show", self.draft)
         self.assertEqual(self.run_gate("revise", dict(plan=plan, draft=bad), ok=False)["stop"], "invalid_layout")
 
+    def test_lint_early_push(self):
+        body = EARLY.format(gate=1) + TWO_GATES
+        result = self.lint(body)
+        self.assertEqual(result["early_push"], [1])
+        self.assertEqual(result["gates"], [dict(number=1, checked=False, cases=["G1-AC1"]),
+                                           dict(number=2, checked=False, cases=["G2-AC1"])])
+        self.assertEqual(set(self.lint(TWO_GATES)), {"state", "gates"})
+        self.assertEqual(self.lint(body.replace("\n", "\r\n"))["early_push"], [1])
+        both = "## 驗收前推送\n\n- Gate 2：預覽\n- Gate 1: CI\n\n## Gates\n\n" + TWO_GATES
+        self.assertEqual(self.lint(both)["early_push"], [1, 2])
+        example = "  ## 驗收前推送\n\n  - Gate 9：只是範例\n\n" + TWO_GATES
+        self.assertEqual(set(self.lint(example)), {"state", "gates"})
+
+    def test_lint_early_push_errors(self):
+        head = "## 驗收前推送\n\n"
+        fmt, pos = dict(gate=None, reason="early_push_format"), dict(gate=None, reason="early_push_position")
+        cases = [
+            (head + "Gate 1：沒有清單符號\n\n## Gates\n" + TWO_GATES, [fmt]),
+            (head + "- Gate 1 沒有冒號\n\n## Gates\n" + TWO_GATES, [fmt]),
+            (head + "## Gates\n" + TWO_GATES, [fmt]),
+            (head + TWO_GATES, [fmt]),
+            (head + "- Gate 0：零號\n\n## Gates\n" + TWO_GATES, [fmt]),
+            (head + "- Gate 01：前導零\n\n## Gates\n" + TWO_GATES, [fmt]),
+            (head + "- Gate 1：好的\n其他說明\n- Gate 1：重複\n\n## Gates\n" + TWO_GATES,
+             [fmt, dict(gate=1, reason="early_push_gate")]),
+            (head + "- Gate 3：不存在\n\n## Gates\n" + TWO_GATES, [dict(gate=3, reason="early_push_gate")]),
+            (head + "- Gate 1：一次\n- Gate 1：兩次\n\n## Gates\n" + TWO_GATES,
+             [dict(gate=1, reason="early_push_gate")]),
+            (head + "- Gate 1：一\n\n" + head + "- Gate 2：二\n\n## Gates\n" + TWO_GATES, [pos]),
+            ("## Gates\n\n" + TWO_GATES + "\n" + head + "- Gate 1：放在後面\n", [pos]),
+        ]
+        for body, errors in cases:
+            with self.subTest(body=body):
+                result = self.lint(body, ok=False)
+                self.assertEqual(result, dict(stop="invalid_layout", errors=errors))
+        bad = dict(self.draft, issues=[dict(title="部署", body=cases[7][0])])
+        result = self.run_gate("show", bad, ok=False)
+        self.assertEqual(result["errors"], [dict(gate=3, reason="early_push_gate")])
+        self.assertNotIn("不存在", json.dumps(result, ensure_ascii=False))
+        self.assertFalse(self.requests())
+
+    def early_record(self):
+        with closing(sqlite3.connect(getattr(self, "main", self.root) / ".git/gate-workflow/operations.sqlite3")) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='early_pushes'").fetchone():
+                return None
+            return [json.loads(row[0]) for row in db.execute("SELECT gates FROM early_pushes WHERE issue=41")]
+
+    def pushes(self):
+        path = self.base / "pushes"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def push_topic(self, ok=True, root=None, branch="reviewed"):
+        root = root or self.root
+        head = self.git("-C", str(root), "rev-parse", "HEAD")
+        before = self.pushes()
+        result = self.publish("push", dict(head=head, branch=branch), ok=ok, root=root)
+        self.assertEqual(self.pushes(), before + ([f"{head}:refs/heads/{branch}"] if ok else []))
+        return result
+
+    def early_topic(self, gate=1):
+        self.bound_topic(EARLY.format(gate=gate) + TWO_GATES)
+        self.fake_push(ok=True)
+
+    def test_early_push_before_pass(self):
+        self.early_topic()
+        self.assertEqual(self.early_record(), [[1]])
+        self.push_topic()
+        self.save_files(self.root, {"file": "second"})
+        self.push_topic()
+        self.assertFalse(any(line.startswith("+") for line in self.pushes()))
+        self.update_first(body=EARLY.format(gate=2) + TWO_GATES)
+        again = dict(targets=self.targets, issue=41, reply="go", source="checked", worker="41")
+        self.assertEqual(self.run_gate("direct", again, root=self.main)["state"], "claimed")
+        self.run_gate("bind_work", dict(ticket=self.ticket, role="A"))
+        self.assertEqual(self.early_record(), [[1]])
+        self.update_first(body=EARLY.format(gate=1) + TWO_GATES)
+        terms = self.main / ".git/gate-workflow/private-terms.txt"
+        terms.write_text("BlueExample\n")
+        self.save_files(self.root, {"file": "BlueExample"})
+        self.assertEqual(self.push_topic(ok=False)["category"], "private_term")
+
+    def test_early_push_empty_legacy_body(self):
+        self.bound_topic("")
+        self.assertEqual(self.early_record(), [[]])
+
+    def test_early_push_later_gate(self):
+        self.early_topic(gate=2)
+        self.assertEqual(self.early_record(), [[2]])
+        self.assertEqual(self.push_topic(ok=False)["category"], "delivery_guard:undeclared_push")
+        first = EARLY.format(gate=2) + TWO_GATES.replace(
+            "[ ] Gate 1：部署（PASS commit：待填）", f"[x] Gate 1：部署（PASS commit：{'a' * 40}）")
+        self.update_first(body=first)
+        self.push_topic()
+        both = first.replace("[ ] Gate 2：預覽（PASS commit：待填）", f"[x] Gate 2：預覽（PASS commit：`{'b' * 40}`）")
+        self.update_first(body=both)
+        self.push_topic()
+
+    def test_early_push_after_merge_seal(self):
+        early = EARLY.format(gate=1)
+        data = self.final_review(start=early + "- [ ] Gate 1：部署（PASS commit：待填）\n  - G1-AC1 看 CI\n",
+                                 early=early)
+        self.fake_push(ok=True)
+        self.run_gate("seal_pass", data)
+        self.assertEqual(self.early_record(), [[1]])
+        self.push_topic()
+        body = json.loads(self.remote.read_text())[0]["body"]
+        self.update_first(body=body.replace("Gate 1：push", "Gate 2：push"))
+        self.assertEqual(self.push_topic(ok=False)["category"], "delivery_guard:changed_pass")
+
+    def test_early_push_blocked(self):
+        self.bound_topic()
+        self.fake_push(ok=True)
+        self.assertEqual(self.early_record(), [[]])
+        self.assertEqual(self.push_topic(ok=False)["category"], "delivery_guard:missing_pass")
+
+    def test_early_push_wrong_target(self):
+        self.early_topic()
+        for body in (TWO_GATES, EARLY.format(gate=2) + TWO_GATES, None):
+            self.update_first(body=body)
+            self.assertEqual(self.push_topic(ok=False)["category"], "delivery_guard:undeclared_push")
+        self.update_first(body=EARLY.format(gate=1) + TWO_GATES)
+        self.git("switch", "-qc", "renamed")
+        self.assertEqual(self.push_topic(ok=False, branch="renamed")["category"], "delivery_guard:wrong_branch")
+        self.git("switch", "-q", "--detach")
+        other = self.base / "other"
+        self.git("worktree", "add", "-q", str(other), "reviewed")
+        self.assertEqual(self.push_topic(ok=False, root=other)["category"], "delivery_guard:wrong_head")
+        self.assertEqual(self.push_topic(ok=False, root=self.main, branch="main")["category"],
+                         "delivery_guard:missing_delivery")
+
+    def test_early_push_upgrade(self):
+        current, self.cli = self.cli, self.v1_cli()
+        self.bound_topic(EARLY.format(gate=1) + TWO_GATES)
+        self.cli = current
+        self.fake_push(ok=True)
+        self.assertIsNone(self.early_record())
+        self.assertEqual(self.push_topic(ok=False)["category"], "delivery_guard:missing_pass")
+        self.assertIsNone(self.early_record())
+
+    def test_early_push_conflict_category(self):
+        data = self.final_review("pr")
+        self.run_gate("seal_pass", data)
+        self.fake_push(ok=True)
+        (self.base / "branch_tip").write_text(self.base_sha)
+        (self.base / "tip").write_text(self.save_files(self.main, {"file": "conflict"}))
+        result = self.push_topic(ok=False)
+        self.assertEqual(result, dict(stop="privacy_blocked", category="delivery_guard:merge_conflict"))
+
+    def test_early_push_read_failure(self):
+        self.early_topic()
+        self.remote.write_text("[]")
+        self.assertEqual(self.push_topic(ok=False)["category"], "check_or_operation_failed")
+
+    def test_early_push_recorded_on_dispatch(self):
+        draft = dict(self.start_draft(), issues=[dict(title="部署", body=EARLY.format(gate=1) + TWO_GATES)])
+        plan = self.run_gate("show", draft)
+        self.run_gate("confirm", dict(plan=plan, mode="start", reply="answer-1"))
+        self.run_gate("step", dict(plan=plan))
+        targets = dict(roles=plan["roles"], families=plan["families"])
+        ticket = self.run_gate("dispatch", dict(plan=plan, issue=41, targets=targets, source="env-1"))["ticket"]
+        self.assertEqual(self.early_record(), [[1]])
+        self.run_gate("claim", dict(ticket=ticket, worker="w", source="runtime", targets=targets))
+        self.assertEqual(self.early_record(), [[1]])
+
     def test_placeholder_keeps_snapshot(self):
         self.review_start()
         data = self.comparison(3, 1, each=False, todo="沒有佔位")
@@ -839,9 +1009,9 @@ class GateTest(unittest.TestCase):
             "149e4302ed411a6a389401427f9b8bb40553c00b:skills/gate-workflow/scripts/gate.py"]))
         return previous
 
-    def bound_topic(self):
+    def bound_topic(self, body="test"):
         self.start_main()
-        self.remote.write_text(json.dumps([dict(number=41, title="old", body="test", state="open")]))
+        self.remote.write_text(json.dumps([dict(number=41, title="old", body=body, state="open")]))
         draft = self.start_draft()
         self.targets = dict(roles=draft["roles"], families=draft["families"])
         result = self.run_gate("direct", dict(targets=self.targets, issue=41, reply="go",
@@ -921,8 +1091,8 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.run_gate("review_prompt", prompt), dict(state="pending"))
         self.assertFalse(self.posts())
 
-    def final_review(self, method="merge", **labels):
-        self.bound_topic()
+    def final_review(self, method="merge", start="test", **labels):
+        self.bound_topic(start)
         self.context = dict(issue=41, gate=1, worktree=str(self.root), handoff=1,
                             bases=dict(gate=self.base_sha, integration=self.base_sha),
                             **self.run_gate("candidate", {}))
@@ -1521,7 +1691,9 @@ class GateTest(unittest.TestCase):
         self.assertTrue(self.run_gate("land", dict(update, source="review-2"), root=folder)["run"])
 
 
-    def fake_push(self):
+    def fake_push(self, ok=False):
+        # ok: push exits 0 and only records the refspec. branch_tip, when present, is what
+        # ls-remote reports, so the remote issue branch can differ from the default branch tip.
         self.git("config", "gateworkflow.incrementalRepo", "example/demo")
         self.gh.write_text(self.gh.read_text().replace(
             'result = {"default_branch": "main"}',
@@ -1536,14 +1708,17 @@ from pathlib import Path
 d = Path(__file__).parent
 if "push" in sys.argv:
     with (d/"pushes").open("a") as f: print(sys.argv[-1], file=f)
+    if OK:
+        sys.exit(0)
     if not (d/"fail").exists():
         (d/"tip").write_text(sys.argv[-1].split(":")[0])
     sys.exit(1)
 if "ls-remote" in sys.argv:
-    print((d/"tip").read_text()+"\\t"+sys.argv[-1])
+    tip = d/"branch_tip" if (d/"branch_tip").exists() else d/"tip"
+    print(tip.read_text()+"\\t"+sys.argv[-1])
 else:
     os.execv(REAL, ["git", *sys.argv[1:]])
-""".replace("REAL", repr(real)))
+""".replace("REAL", repr(real)).replace("OK", repr(ok)))
         shim.chmod(0o700)
 
     def start_delivery(self):
@@ -2474,7 +2649,7 @@ elif payload:"""))
             start, request="next", replaces=proof))["state"], "pending")
 
     def comparison(self, gates=1, done=0, each=True, method="merge", report=None,
-                   todo="PASS commit 待填", mark="{kind} commit {version}"):
+                   todo="PASS commit 待填", mark="{kind} commit {version}", early=""):
         plan = dict(cadence="each" if each else "final", method=method, gates=[],
                     approved="approved version", overrides={})
         lines = ["逐 Gate 驗收" if each else "", "PR 交付" if method == "pr" else "直接合併"]
@@ -2487,7 +2662,7 @@ elif payload:"""))
                                       commit=version, cases=[case]))
             label = mark.format(kind=kind, version=version) if checked else todo
             lines.extend([f"- [{'x' if checked else ' '}] Gate {n}　標題。{label}", f"  - {case} 核對"])
-        body = "\n".join(lines)
+        body = early + "\n".join(lines)
         plan["fingerprint"] = sha256(json.dumps(body, ensure_ascii=False).encode()).hexdigest()
         remote = json.loads(self.remote.read_text())
         remote[0].update(body=body, comments=len(report["history"])+1 if report else 0)

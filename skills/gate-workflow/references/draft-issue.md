@@ -30,6 +30,20 @@
    專案指令、使用者要求時，寫「逐 Gate 驗收」並附理由；差別見 [開發流程](development.md)「獨立驗收」。
    涉及外部操作時，列明目標環境、資料範圍、操作及授權，包括 push 觸發的 CI／部署；執行授權
    依 SKILL.md 第 1 節。
+   驗收案例要用 push 後才有的遠端證據（例如 CI 執行紀錄、預覽網址）時，在 `## Gates` 之前加
+   `## 驗收前推送` 一節，每行宣告一個 Gate，寫明為什麼要在 PASS 前推送、哪些案例要用：
+
+   ```markdown
+     ## 驗收前推送
+
+     - Gate 1：push issue branch 觸發 CI 與預覽部署；G1-AC1、G1-AC2 要用執行紀錄與預覽網址驗收。
+   ```
+
+   上例縮排兩格只為了不被當成真的宣告；實際內文的標題與宣告行都要頂格寫。宣告不寫 branch
+   名稱，能推的只有這張 issue 的 issue branch。放行範圍從宣告中最小的 Gate 開始，到最終
+   PASS 為止。推送觸發的效果照上句寫進外部操作與授權。使用者核准含這一節的內文並開始
+   issue，就授權了範圍內用 `privacy.py push` 推送 issue branch，以及內文寫明的推送效果。
+   開始後才加或改這一節不會生效，要追加就另開新單。
 5. 送審或交給使用者前，先依第 6 步的版面寫好內文，再用 `lint_body` 檢查整份內文：
 
    ```sh
@@ -41,7 +55,10 @@
    勾選行、`gate_order` 編號沒從 1 連號、`no_cases` 該段沒有案例、`foreign_case` 混入別的
    Gate 或格式不符的案例、`duplicate_case` 同段重複、`checked_after_open` 未勾選的 Gate
    後又有已勾選的、`commit_mismatch` 勾選狀態與 PASS／自驗 commit 不符、`placeholder` 未勾選的
-   Gate 行缺「PASS commit：待填」。
+   Gate 行缺「PASS commit：待填」。「驗收前推送」一節另有三個代碼：`early_push_format` 節內
+   有不是 `- Gate N：<理由>` 的行或沒有任何宣告、`early_push_gate` 宣告的 Gate 不存在或重複、
+   `early_push_position` 這一節出現兩次或放在第一個 Gate 勾選行之後。回 `ok` 且有這一節時，
+   結果另有 `early_push` 列出宣告的 Gate。
 
    草稿有兩個以上 Gate，或使用者、專案指令要求審查時，請使用者核准前把草稿交給另一種 agent
    在新 session 審查，例如 Claude 草擬就由 Codex 或 Gemini 審查。只有一個 Gate 的草稿，以及
@@ -77,6 +94,8 @@
    - 最後一個 Gate 一路算到內文結尾，所以 `## Gates` 放最後。測試邊界、人工確認、文件同步、
      交付等章節放在前面；案例編號可以出現在 `## Gates` 之前，不能出現在之後。
    - 內文其他地方舉例時，範例勾選行不可放在行首，否則會被當成真的 Gate。
+   - 「驗收前推送」一節放在 `## Gates` 之前（見第 4 步）。舉例時 `## 驗收前推送` 與宣告行
+     同樣不可頂格。
 
    測試邊界中只能由人確認的項目另列一組「人工確認」checkbox，各註明對應的驗收案例編號。
    只有使用者明確核准後才建立 GitHub issue。獨立草擬用 `privacy.py github` 的 `issue` 建單，

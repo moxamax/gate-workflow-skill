@@ -50,6 +50,15 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
 flow 2 的 issue 分支推送和 pr、edit-pr 由 [交付核對](delivery.md) 保護。原輸入格式不變。
 從已登記的 issue worktree 推送，以原分支建立 PR，更新前核對實際 PR 編號、repo、分支和 head。
 不要將票據寫入公開內容。一般 issue 編輯不代替核實回合。
+issue branch 原本只能在最終 PASS 後推送。開始時內文有核准的「驗收前推送」一節
+（見 [草擬規則](draft-issue.md) 第 4 步）時，從宣告中最小的 Gate 起到最終 PASS 為止，
+可在 PASS 前從登記的 issue worktree 推送該 issue branch。只推 issue branch，不會 force-push。
+
+交付保護擋下時類別是 `delivery_guard:<代碼>`：`missing_pass` 沒有宣告且尚無最終 PASS、
+`undeclared_push` 有宣告但目前 Gate 早於宣告，或內文的宣告在開始後被刪改、
+`wrong_head` 不是從登記的 issue worktree 推送或 head 與 PASS 不符、`wrong_branch` 分支名稱
+不是這張 issue 的 issue branch、`missing_delivery` 還有未交付的工作卻要推預設分支、
+`changed_pass` 等其他代碼表示最終 PASS 紀錄已不成立。不要改用一般 `git push` 繞過。
 
 ## 推送範圍
 

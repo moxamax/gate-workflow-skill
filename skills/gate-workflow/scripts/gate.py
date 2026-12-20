@@ -399,6 +399,25 @@ def check_issue(repo, number, expected, started=None, *, legacy=False):
         require(re.search(marker, text(remote["body"]), re.M), "marker_missing")
     else:
         require(content(remote) == expected, "issue_mismatch")
+    return remote
+
+
+def record_early_push(db, link, remote):
+    """Keep the early push Gates the start approved. Later edits, resumes and seals never change it."""
+    import comparison
+    body = text(remote["body"]) if link["plan"] else check_unmarked(remote)
+    gates, errors = comparison.early_push(body)
+    db.execute("""CREATE TABLE IF NOT EXISTS early_pushes (
+        repo TEXT, issue INTEGER, gates TEXT, PRIMARY KEY(repo, issue))""")
+    db.execute("INSERT OR IGNORE INTO early_pushes VALUES (?, ?, ?)",
+               (link["repo"], link["issue"], json.dumps([] if errors else gates)))
+
+
+def early_gates(db, repo, number):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='early_pushes'").fetchone():
+        return []
+    row = db.execute("SELECT gates FROM early_pushes WHERE repo=? AND issue=?", (repo, number)).fetchone()
+    return json.loads(row["gates"]) if row else []
 
 
 def bind(db, plan, item, number):
@@ -750,14 +769,16 @@ def dispatch(db, root, repo, action, data):
         require(selected.get("issue") == number and
                 selected["action"] == ("resume" if resume else "dispatch"), "out_of_order")
     batch_gate(db, root, link)
-    check_issue(repo, number, link["content"], link if continuing else None,
-                legacy=not link["plan"])
+    remote = check_issue(repo, number, link["content"], link if continuing else None,
+                         legacy=not link["plan"])
     with db:
         db.execute("BEGIN IMMEDIATE")
         require(job(db, repo, number) == prior, "stale_dispatch")
         if not link["plan"] and not prior:
             db.execute("INSERT INTO bindings VALUES (?, ?, NULL, NULL, ?)",
                        (repo, number, link["content"]))
+        if not continuing:
+            record_early_push(db, link, remote)
         db.execute("""INSERT INTO jobs(repo,issue,token,targets,source,approval,state,
                    claimed,worker,receipt,previous,flow) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (repo, number, uuid.uuid4().hex, digest(targets), source, reply,
@@ -835,11 +856,13 @@ def receive(db, root, repo, action, data):
         return progress(db, link, row)
     require(not delivery_owner(db), "delivery_in_progress")
     batch_gate(db, root, link)
-    check_issue(repo, link["issue"], link["content"], link if row["claimed"] else None,
-                legacy=not link["plan"])
+    remote = check_issue(repo, link["issue"], link["content"], link if row["claimed"] else None,
+                         legacy=not link["plan"])
     with db:
         db.execute("BEGIN IMMEDIATE")
         require(job(db, repo, link["issue"]) == row, "stale_dispatch")
+        if not row["claimed"]:
+            record_early_push(db, link, remote)
         db.execute("UPDATE jobs SET state='claimed', claimed=1, flow=COALESCE(flow,2), worker=?, receipt=? WHERE token=?",
                    (worker, source, row["token"]))
     return progress(db, link, job(db, repo, link["issue"]), begin=True)
@@ -1230,9 +1253,18 @@ def guard_push(root, repo, data):
             require("delivery" not in data, "wrong_delivery")
             row = matching_work(db, root, repo, data["branch"])
             if row:
-                require(row["checkout"] == str(root.resolve())
-                        and confirm_pass(root, row, "pr", live=True)["review"]["head"] == data["head"],
-                        "wrong_head")
+                require(row["checkout"] == str(root.resolve()), "wrong_head")
+                if row["seal"]:
+                    try:
+                        require(confirm_pass(root, row, "pr", live=True)["review"]["head"] == data["head"],
+                                "wrong_head")
+                    except Stop:
+                        # A sealed PASS that no longer holds still allows a push the start declared.
+                        if not early_release(db, row):
+                            raise
+                else:
+                    require(early_gates(db, row["repo"], row["issue"]), "missing_pass")
+                    require(early_release(db, row), "undeclared_push")
             if db.execute("SELECT 1 FROM jobs WHERE repo=? AND state!='delivered'", (repo,)).fetchone():
                 require(data["branch"] != read(repo, "")["default_branch"], "missing_delivery")
             return
@@ -1260,6 +1292,21 @@ def guard_push(root, repo, data):
         with db:
             db.execute("UPDATE landings SET state='pushing',result=?,attempt=? WHERE wait=?",
                        (head, uuid.uuid4().hex, owner["wait"]))
+
+
+def early_release(db, row):
+    """A push before the final PASS: the current Gate is within the declaration the start recorded."""
+    import comparison
+    gates = early_gates(db, row["repo"], row["issue"])
+    if not gates:
+        return False
+    body = read(row["repo"], f"issues/{row['issue']}")["body"] or ""
+    found, errors = comparison.layout(body)
+    if errors:
+        return False
+    current = next((gate["number"] for gate in found if not gate["checked"]), len(found))
+    declared, errors = comparison.early_push(body)
+    return current >= min(gates) and not errors and declared == gates
 
 
 def verify_landing(root, row, step, method, *, live=False):
@@ -1510,7 +1557,11 @@ def run(root, action, data, timeout):
         errors = comparison.lint(body)
         require(not errors, dict(stop="invalid_layout", errors=errors))
         gates = comparison.layout(body)[0]
-        return dict(state="ok", gates=[{k: g[k] for k in ("number", "checked", "cases")} for g in gates])
+        result = dict(state="ok", gates=[{k: g[k] for k in ("number", "checked", "cases")} for g in gates])
+        early = comparison.early_push(body)[0]
+        if early:
+            result["early_push"] = early
+        return result
     routed = ("review_next", "review_prompt", "review_open", "register_snapshot", "ruling_status", "review_ruling")
     if action in routed or action in ("review_ready", "review_record", "review_compare"):
         try:

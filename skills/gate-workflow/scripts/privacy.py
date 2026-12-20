@@ -340,8 +340,13 @@ def push(root, repo, data, private):
         if remote_base(root, repo, target) != base:
             raise Blocked("target_changed")
     verify()
-    from gate import guard_push
-    guard_push(root, repo, data)
+    from gate import Stop, guard_push
+    try:
+        guard_push(root, repo, data)
+    except Stop as error:
+        # Only the reason code: a merge conflict carries branch names and SHAs in a dict.
+        reason = error.args[0]["stop"] if isinstance(error.args[0], dict) else error.args[0]
+        raise Blocked("delivery_guard:" + reason)
     git(root, "push", "--no-follow-tags", "--recurse-submodules=no", "origin", head+":"+target)
     return counts
 

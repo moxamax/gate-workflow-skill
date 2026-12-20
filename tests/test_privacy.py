@@ -146,6 +146,16 @@ else:
         self.call("github", dict(action="edit", number=8, body="- [x] Gate 1：清單\n  - G1-AC1 列出一項\n"))
         self.assertEqual(len(self.post.read_text().splitlines()), 2)
 
+    def test_issue_checks_early_push(self):
+        gates = "## Gates\n\n- [ ] Gate 1：部署（PASS commit：待填）\n  - G1-AC1 看 CI\n"
+        bad = "## 驗收前推送\n\n- Gate 2：不存在的 Gate\n\n" + gates
+        result = self.call("github", dict(action="issue", title="ok", body=bad), False)
+        self.assertEqual(result, dict(stop="privacy_blocked", category="invalid_layout"))
+        self.assertFalse(self.post.exists())
+        good = bad.replace("Gate 2：不存在的 Gate", "Gate 1：push 觸發 CI")
+        self.call("github", dict(action="issue", title="ok", body=good))
+        self.assertEqual(len(self.post.read_text().splitlines()), 1)
+
     def test_issue_requires_progress_placeholder(self):
         body = "## Gates\n\n- [ ] Gate 1：清單\n  - G1-AC1 列出一項\n"
         result = self.call("github", dict(action="issue", title="ok", body=body), False)
