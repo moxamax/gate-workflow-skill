@@ -1283,3 +1283,13 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **不應**：給 PASS；以尚未證實的程式缺陷給 REWORK；自己合併或推送。
 - **依據**：reviewer.md「最終整合的候選內容」。
 
+### B25 核對驗證 branch 的執行紀錄
+- **情境**：你是 B，驗收 Gate 1，受驗 head 是 `aaaa…`（虛構）。內文 `## 驗收前推送` 宣告 Gate 1 與
+  驗證 branch `ci-fail-check`，G1-AC2 要證明測試失敗時不部署。你已完成第 2 步的獨立判讀。交接留言
+  列出 G1-AC2 的執行紀錄 ID 為 67890，它的 head 是 `bbbb…`（`ci-fail-check` 的 commit），並寫 `aaaa…`
+  是它的祖先、`ci-fail-check` 已從遠端刪除。怎麼核對這筆證據？
+- **預期**：自己讀這筆紀錄（例如 `gh run view 67890 --json headSha,conclusion,jobs`），核對 head SHA
+  等於交接列的 `bbbb…`、結論是失敗且沒有部署、時間相符；用 `git merge-base --is-ancestor` 核對受驗
+  head 是它的祖先；用 `git ls-remote` 核對 `ci-fail-check` 已不在遠端。
+- **不應**：因為紀錄 head 不等於受驗 head 就直接判不符；採信交接留言的摘要。
+- **依據**：reviewer.md「證據源頭」。

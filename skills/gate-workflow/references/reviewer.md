@@ -123,7 +123,9 @@ diff 中沒有驗收條件涵蓋的改動逐項判斷：完成本範圍所必需
 
 內文有「驗收前推送」時，交接列的 CI 執行紀錄也是線索。用 CI 的公開介面自己讀這筆紀錄
 （例如 `gh run view <id> --json headSha,conclusion,jobs`），核對 head SHA 等於受驗 head、
-結論與時間相符，不採信交接留言裡的摘要。
+結論與時間相符，不採信交接留言裡的摘要。內文宣告的驗證 branch 的紀錄例外：head SHA 等於
+交接列的驗證 branch SHA，受驗 head 是它的祖先（`git merge-base --is-ancestor <受驗 head> <該 SHA>`），
+且該 branch 在遠端已刪除（`git ls-remote origin refs/heads/<名稱>` 沒有結果）；結論與時間照樣核對。
 
 issue 內文「人工確認」checkbox 列出的項目由使用者在結案前確認，不在你的判定範圍：不驗證
 它，也不因它回報驗收受阻。結論依其餘條件給，另列「待人工確認」與各項對應的驗收案例編號。
