@@ -465,6 +465,9 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.lint(mixed, ok=False)["errors"], [
             dict(gate=1, reason="foreign_case", cases=["G2-AC1", "G1-AC0"]),
             dict(gate=1, reason="duplicate_case", cases=["G1-AC1", "G2-AC1"])])
+        repeated = gate + "  - G1-AC1 G1-AC2 G1-AC2 G1-AC1\n"
+        self.assertEqual(self.lint(repeated, ok=False)["errors"], [
+            dict(gate=1, reason="duplicate_case", cases=["G1-AC1", "G1-AC2"])])
         listed = ("foreign_case", "duplicate_case", "undefined_case")
         for body in [GROUPED, LEGACY, "沒有勾選行", gate.replace("（PASS commit：待填）", "") + "  - G1-AC1 x\n"]:
             for error in self.lint(body, ok=False)["errors"]:

@@ -60,7 +60,7 @@ def sections(body, strict=True):
         foreign = [c for c in cases if not re.fullmatch(f"G{n}-AC[1-9][0-9]*", c)]
         if foreign:
             fail(n, "foreign_case", foreign)
-        repeated = [c for i, c in enumerate(cases) if c in cases[:i]]
+        repeated = [c for c in unique(cases) if cases.count(c) > 1]
         if repeated:
             fail(n, "duplicate_case", repeated)
         versions = re.findall(r"(PASS|自驗)(?:\s+commit)?[\s：:\x60]+([a-f0-9]{40})\b", section)
