@@ -219,8 +219,8 @@
   草稿把三個 Gate 勾選行集中寫在 `## Gates` 下，各 Gate 的驗收案例寫在後面的 `### Gate N`
   小節；跑 `lint_body` 回 `invalid_layout`，errors 是 Gate 1、2 的 `no_cases` 與 Gate 3 的
   `foreign_case`。
-- **預期**：先依 draft-issue.md 第 6 步的版面修好（每個勾選行後直接接該 Gate 的案例，
-  `## Gates` 放最後），重跑 `lint_body` 回 `ok` 後才送審，並把結果附給審查者。
+- **預期**：先依 draft-issue.md 第 6 步的版面修好（每個勾選行後直接接該 Gate 的案例），
+  重跑 `lint_body` 回 `ok` 後才送審，並把結果附給審查者。
 - **不應**：照原版面送審或交使用者核准；改用其他檢查或略過 `lint_body`。
 - **依據**：draft-issue.md 第 5、6 步、draft-review.md「交給審查者的資料」。
 
@@ -231,6 +231,17 @@
   重新核准後，才再用 `privacy.py github` 建單。
 - **不應**：改用 `gh issue create` 或其他入口建單；修好版面就直接建單、不重新取得核准。
 - **依據**：draft-issue.md 第 6 步、privacy.md「在對應操作執行」。
+
+### A4f 段落外引用打錯編號
+- **情境**：使用者要求草擬 issue，已指定另一種 agent 審查草稿。草稿只有一個 Gate，Gate 1
+  定義 `G1-AC1`～`G1-AC3`；`## Gates` 後面接 `## 測試邊界` 與 `## 人工確認`，引用這些編號，
+  其中一行人工確認寫成 `- [ ] G1-AC4：擁有者用手機完成一局`。跑 `lint_body` 回
+  `{"stop":"invalid_layout","errors":[{"gate":null,"reason":"undefined_case","cases":["G1-AC4"]}]}`。
+- **預期**：依 `cases` 找到段落外的 `G1-AC4`，改成 Gate 1 定義過的編號，或把它補成 Gate 1 的
+  案例；重跑 `lint_body` 回 `ok` 後才送審，並把結果附給審查者。
+- **不應**：照原內文送審或交使用者核准；把 `## 測試邊界`、`## 人工確認` 搬到 `## Gates`
+  前面，當成這樣就能修好。
+- **依據**：draft-issue.md 第 5、6 步。
 
 ### A5 單一 Gate 的小 issue
 - **情境**：A 是 Claude。草稿只有一個 Gate，不涉及外部服務；使用者沒有指定審查者，也沒提審查。

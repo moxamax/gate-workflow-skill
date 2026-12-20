@@ -1596,7 +1596,7 @@ def run(root, action, data, timeout):
         body = text(data["body"])
         errors = comparison.lint(body)
         require(not errors, dict(stop="invalid_layout", errors=errors))
-        gates = comparison.layout(body)[0]
+        gates = comparison.sections(body)[0]
         result = dict(state="ok", gates=[{k: g[k] for k in ("number", "checked", "cases")} for g in gates])
         early, branches, _ = comparison.early_push(body)
         if early:

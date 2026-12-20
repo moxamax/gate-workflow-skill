@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import importlib.util
 import time
 import unittest
 
@@ -96,6 +97,16 @@ VERIFY = ("## 驗收前推送\n\n- Gate {gate}：push issue branch 觸發 CI；�
           "- 驗證 branch `ci-fail-check`：推一個會失敗的 commit，確認不部署。\n\n## Gates\n\n")
 TWO_GATES = ("- [ ] Gate 1：部署（PASS commit：待填）\n  - G1-AC1 看 CI\n"
              "- [ ] Gate 2：預覽（PASS commit：待填）\n  - G2-AC1 看預覽\n")
+# One Gate with three cases, then sections after the Gates that refer to them five times.
+TRAILING = ("## Gates\n\n- [ ] Gate 1：抽題（PASS commit：待填）\n  - G1-AC1 抽一次\n  - G1-AC2 重抽\n"
+            "  - G1-AC3 顯示結果\n\n## 測試邊界\n\n- 對應 G1-AC1、G1-AC2\n- G1-AC3 用 CLI 測\n\n"
+            "## 人工確認\n\n- [ ] G1-AC2：擁有者用手機完成一局\n- 對照 G1-AC1\n")
+# An issue created before the layout rules: the Gate line under a delivery heading, its cases in a later section.
+LEGACY = "## 交付\n\n- [ ] Gate 1：上線（PASS commit：待填）\n\n## 驗收\n\n- G1-AC1 看首頁\n- G1-AC2 看結帳\n"
+# A middle Gate followed by a second level heading that refers to cases.
+MIDDLE = TWO_GATES.replace("- [ ] Gate 2", "\n## 說明\n\n- 提到 G1-AC1 與 G2-AC1\n\n- [ ] Gate 2")
+# The default branch before Gates stopped at headings. Its scripts/comparison.py is the old reading.
+BEFORE_SECTIONS = "4e823f5da9fd403abff1f6a6b510f4949add5fcb"
 
 
 class GateTest(unittest.TestCase):
@@ -393,13 +404,17 @@ class GateTest(unittest.TestCase):
         data["guess"]["step"] = "self"
         self.assertEqual(self.run_gate("review_compare", data)["state"], "same")
 
+    def reasons(self, body):
+        return [dict(gate=e["gate"], reason=e["reason"]) for e in self.lint(body, ok=False)["errors"]]
+
     def test_lint_body_errors(self):
         result = self.lint(GROUPED, ok=False)
         self.assertEqual(result["stop"], "invalid_layout")
+        reasons = self.reasons(GROUPED)
         for error in (dict(gate=1, reason="no_cases"), dict(gate=2, reason="no_cases"),
                       dict(gate=3, reason="foreign_case")):
-            self.assertIn(error, result["errors"])
-        self.assertEqual(result["errors"].count(dict(gate=3, reason="foreign_case")), 1)
+            self.assertIn(error, reasons)
+        self.assertEqual(reasons.count(dict(gate=3, reason="foreign_case")), 1)
         self.assertNotIn("抽題", json.dumps(result, ensure_ascii=False))
         gate = "- [{}] Gate {}：標題{}\n"
         sha = "a" * 40
@@ -414,9 +429,101 @@ class GateTest(unittest.TestCase):
                 (gate.format("x", 1, "") + "  - G1-AC1 x\n", dict(gate=1, reason="commit_mismatch")),
                 (gate.format(" ", 1, f"（PASS commit：{sha}）") + "  - G1-AC1 x\n",
                  dict(gate=1, reason="commit_mismatch"))]:
-            self.assertIn(error, self.lint(body, ok=False)["errors"], body)
+            self.assertIn(error, self.reasons(body), body)
         self.assertEqual(self.lint("  ", ok=False), dict(stop="missing_text"))
         self.lint(GROUPED.replace("Gate 3", "Gate 9"), ok=False)
+
+    def test_lint_gate_stops_at_heading(self):
+        expected = [dict(number=1, checked=False, cases=["G1-AC1", "G1-AC2", "G1-AC3"])]
+        self.assertEqual(self.lint(TRAILING), dict(state="ok", gates=expected))
+        for body in [TRAILING.replace("  - G1-AC3", "\n### 細節\n\n  - G1-AC3"),
+                     TRAILING.replace("  - G1-AC3", "  ## 縮排不算標題\n  - G1-AC3"),
+                     TRAILING.replace("## 測試邊界", "# 測試邊界")]:
+            self.assertEqual(self.lint(body)["gates"], expected, body)
+        self.assertEqual([g["cases"] for g in self.lint(MIDDLE)["gates"]], [["G1-AC1"], ["G2-AC1"]])
+
+    def routed_body(self, body, cases):
+        self.bound_topic()
+        data = self.routing(each=False)
+        data["body"] = body
+        data["plan"]["gates"][0]["cases"] = cases
+        data["plan"]["fingerprint"] = sha256(json.dumps(body, ensure_ascii=False).encode()).hexdigest()
+        self.update_first(body=body)
+        return data
+
+    def test_trailing_sections_route(self):
+        data = self.routed_body(TRAILING, ["G1-AC1", "G1-AC2", "G1-AC3"])
+        self.assertEqual(self.run_gate("review_next", data), dict(step="handoff", gate=1, returns=0, reworks=0))
+        self.assertEqual(self.run_gate("review_compare", data)["state"], "same")
+
+    def test_lint_case_lists(self):
+        bad = "前言提到 G1-AC9。\n\n" + TRAILING.replace("G1-AC2：擁有者", "G1-AC4：擁有者") + "- 再看 G1-AC4\n"
+        self.assertEqual(self.lint(bad, ok=False), dict(stop="invalid_layout", errors=[
+            dict(gate=None, reason="undefined_case", cases=["G1-AC9", "G1-AC4"])]))
+        gate = "- [ ] Gate 1：標題（PASS commit：待填）\n"
+        mixed = gate + "".join(f"  - {c} x\n" for c in ["G1-AC1", "G1-AC1", "G2-AC1", "G1-AC0", "G2-AC1", "G1-AC1"])
+        self.assertEqual(self.lint(mixed, ok=False)["errors"], [
+            dict(gate=1, reason="foreign_case", cases=["G2-AC1", "G1-AC0"]),
+            dict(gate=1, reason="duplicate_case", cases=["G1-AC1", "G2-AC1"])])
+        listed = ("foreign_case", "duplicate_case", "undefined_case")
+        for body in [GROUPED, LEGACY, "沒有勾選行", gate.replace("（PASS commit：待填）", "") + "  - G1-AC1 x\n"]:
+            for error in self.lint(body, ok=False)["errors"]:
+                self.assertEqual("cases" in error, error["reason"] in listed, error)
+        for body in [bad, mixed, GROUPED]:
+            text = json.dumps(self.lint(body, ok=False), ensure_ascii=False)
+            for word in ("前言", "擁有者", "標題", "抽題", "測試邊界"):
+                self.assertNotIn(word, text)
+        shown = self.run_gate("show", dict(self.draft, issues=[dict(title="抽題", body=bad)]), ok=False)
+        self.assertEqual((shown["stop"], shown["issue"]), ("invalid_layout", 1))
+        self.assertEqual(self.run_gate("show", dict(self.draft, issues=[dict(title="抽題", body=TRAILING)]))["repo"],
+                         "example/demo")
+
+    def test_lint_legacy_layout(self):
+        self.assertIn(dict(gate=1, reason="no_cases"), self.reasons(LEGACY))
+
+    def test_legacy_layout_routes(self):
+        data = self.routed_body(LEGACY, ["G1-AC1", "G1-AC2"])
+        self.assertEqual(self.run_gate("review_next", data), dict(step="handoff", gate=1, returns=0, reworks=0))
+        self.assertEqual(self.run_gate("review_compare", data)["state"], "same")
+        data["plan"]["legacy"] = dict(source="checked old issue", normalized=LEGACY)
+        data["body"] = "Old review format, cases G1-AC1 and G1-AC2"
+        data["plan"]["fingerprint"] = sha256(json.dumps(data["body"]).encode()).hexdigest()
+        self.update_first(body=data["body"])
+        data["context"] = dict(issue=41, gate=1, worktree=str(self.root), handoff=1,
+                               bases=dict(integration=self.base_sha), **self.run_gate("candidate", {}))
+        self.assertEqual(self.run_gate("register_snapshot", data), dict(state="registered"))
+
+    def old_comparison(self):
+        path = self.cli.with_name("comparison_before_sections.py")
+        path.write_bytes(subprocess.check_output([
+            "git", "-C", str(SKILL), "show", f"{BEFORE_SECTIONS}:skills/gate-workflow/scripts/comparison.py"]))
+        spec = importlib.util.spec_from_file_location("comparison_before_sections", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(self.cli.parent))
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.path.remove(str(self.cli.parent))
+        return module
+
+    def test_layout_keeps_old_reading(self):
+        comparison, _ = self.scripts()
+        old = self.old_comparison()
+        bodies = [TRAILING, LEGACY, GROUPED, DRAFT_BODY, TWO_GATES, EARLY.format(gate=2) + TWO_GATES, MIDDLE,
+                  TRAILING.replace("  - G1-AC3", "\n### 細節\n\n  - G1-AC3"), "沒有勾選行",
+                  TRAILING.replace("G1-AC2：擁有者", "G1-AC4：擁有者"), TRAILING.split("## 測試邊界")[0] + "## 測試邊界\n\n- 用 CLI 測\n"]
+        kept = passed = 0
+        for body in bodies:
+            before, after = old.layout(body), comparison.layout(body)
+            if not before[1]:
+                kept += 1
+                self.assertEqual(after, before, body)
+            if not comparison.lint(body):
+                passed += 1
+                self.assertEqual([g["cases"] for g in after[0]], [g["cases"] for g in self.lint(body)["gates"]], body)
+        self.assertEqual((kept, passed), (5, 7))
+        self.assertTrue(old.layout(TRAILING)[1])
+        self.assertEqual([g["cases"] for g in comparison.layout(TRAILING)[0]], [["G1-AC1", "G1-AC2", "G1-AC3"]])
 
     def test_show_rejects_layout(self):
         bad = dict(self.draft, issues=[dict(title="抽題", body=GROUPED)])

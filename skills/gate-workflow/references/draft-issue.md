@@ -65,9 +65,12 @@
    私有請求只放 `{"body": "<完整內文>"}`。回 `ok` 才送審，並把這次結果附給審查者；回 `invalid_layout` 時依 errors
    的 Gate 編號與代碼修好版面再重跑，不送審、不交使用者核准。代碼：`no_gates` 沒有 Gate
    勾選行、`gate_order` 編號沒從 1 連號、`no_cases` 該段沒有案例、`foreign_case` 混入別的
-   Gate 或格式不符的案例、`duplicate_case` 同段重複、`checked_after_open` 未勾選的 Gate
+   Gate 或格式不符的案例、`duplicate_case` 同段重複、`undefined_case` Gate 段落外引用了
+   本單沒定義的編號（`gate` 是 `null`）、`checked_after_open` 未勾選的 Gate
    後又有已勾選的、`commit_mismatch` 勾選狀態與 PASS／自驗 commit 不符、`placeholder` 未勾選的
-   Gate 行缺「PASS commit：待填」。「驗收前推送」一節另有四個代碼：`early_push_format` 節內
+   Gate 行缺「PASS commit：待填」。`foreign_case`、`duplicate_case`、`undefined_case` 另有
+   `cases`，依出現順序列出有問題的編號，照著改正那些編號或引用；其他代碼沒有 `cases`。
+   「驗收前推送」一節另有四個代碼：`early_push_format` 節內
    有不是 `- Gate N：<理由>` 或 `` - 驗證 branch `<名稱>`：<理由> `` 的行，或沒有任何 Gate 宣告（只有驗證
    branch 也算）、`early_push_gate` 宣告的 Gate 不存在或重複、`early_push_branch` 驗證 branch
    名稱不符規則或同名宣告兩次、`early_push_position` 這一節出現兩次或放在第一個 Gate 勾選行
@@ -103,10 +106,13 @@
      - G2-AC1：<驗收案例>
    ```
 
-   - 每個 Gate 勾選行後直接接該 Gate 的說明與案例，直到下一個勾選行；勾選和 PASS commit
-     都寫在勾選行本身，佔位寫「待填」。
-   - 最後一個 Gate 一路算到內文結尾，所以 `## Gates` 放最後。測試邊界、人工確認、文件同步、
-     交付等章節放在前面；案例編號可以出現在 `## Gates` 之前，不能出現在之後。
+   - 每個 Gate 從勾選行算到下一個勾選行，或下一個行首的 `# `、`## ` 標題。Gate 的說明和案例
+     寫在勾選行下面；要分小節就用 `### `，不要用 `## `。勾選和 PASS commit 都寫在勾選行本身，
+     佔位寫「待填」。
+   - 測試邊界、人工確認、文件同步、交付等章節可以放在 `## Gates` 前面或後面。
+   - Gate 段落外可以引用案例編號，但只能引用本單 Gate 裡定義過的編號。提到別張 issue 的
+     案例時，寫成不會被讀成編號的形式，例如「#3 的 AC2（Gate 1）」。
+   - 「驗收前推送」一節仍要放在第一個 Gate 勾選行之前。
    - 內文其他地方舉例時，範例勾選行不可放在行首，否則會被當成真的 Gate。
    - 「驗收前推送」一節放在 `## Gates` 之前（見第 4 步）。舉例時 `## 驗收前推送` 與宣告行
      同樣不可頂格。

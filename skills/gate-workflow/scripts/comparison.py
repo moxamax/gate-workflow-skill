@@ -17,30 +17,52 @@ def policy(g, body, plan, name, labels, default):
     check((found or [default]) == [value])
 
 
-def layout(body):
-    """Split a body at its Gate checkboxes. Every Gate runs to the next one or the end."""
-    sections = re.split(r"(?m)^[ \t]*[-*] \[([ xX])\]\s+Gate\s+(\d+)\b", body.replace("\r\n", "\n"))
-    gates, errors = [], []
+CASE = re.compile(r"\bG\d+-AC\d+\b")
+# A Gate stops at a top or second level heading at the start of a line. "### " and deeper do not stop it.
+HEADING = re.compile(r"\n(?=#{1,2}[ \t])")
 
-    def fail(gate, reason):
-        if dict(gate=gate, reason=reason) not in errors:
-            errors.append(dict(gate=gate, reason=reason))
 
-    if len(sections) == 1:
+def unique(items):
+    return list(dict.fromkeys(items))
+
+
+def sections(body, strict=True):
+    """Split a body at its Gate checkboxes. The old reading runs every Gate to the next one or the end;
+    the strict reading also stops at the next "# " or "## " heading. Returns (gates, errors, outside),
+    where outside is the text no Gate owns: before the first checkbox and what a heading cut off."""
+    parts = re.split(r"(?m)^[ \t]*[-*] \[([ xX])\]\s+Gate\s+(\d+)\b", body.replace("\r\n", "\n"))
+    gates, errors, outside = [], [], [parts[0]]
+
+    def fail(gate, reason, cases=None):
+        for error in errors:
+            if (error["gate"], error["reason"]) == (gate, reason):
+                if cases:
+                    error["cases"] = unique(error["cases"] + cases)
+                return
+        errors.append(dict(gate=gate, reason=reason, **({"cases": unique(cases)} if cases is not None else {})))
+
+    if len(parts) == 1:
         fail(None, "no_gates")
     opened = False
-    for n in range(1, len(sections) // 3 + 1):
-        mark, number, section = sections[3*n-2:3*n+1]
+    for n in range(1, len(parts) // 3 + 1):
+        mark, number, section = parts[3*n-2:3*n+1]
+        if strict:
+            cut = HEADING.search(section)
+            if cut:
+                outside.append(section[cut.end():])
+                section = section[:cut.end()]
         checked = mark.lower() == "x"
         if number != str(n):
             fail(n, "gate_order")
-        cases = re.findall(r"\bG\d+-AC\d+\b", section)
+        cases = CASE.findall(section)
         if not cases:
             fail(n, "no_cases")
-        if not all(re.fullmatch(f"G{n}-AC[1-9][0-9]*", c) for c in cases):
-            fail(n, "foreign_case")
-        if len(cases) != len(set(cases)):
-            fail(n, "duplicate_case")
+        foreign = [c for c in cases if not re.fullmatch(f"G{n}-AC[1-9][0-9]*", c)]
+        if foreign:
+            fail(n, "foreign_case", foreign)
+        repeated = [c for i, c in enumerate(cases) if c in cases[:i]]
+        if repeated:
+            fail(n, "duplicate_case", repeated)
         versions = re.findall(r"(PASS|自驗)(?:\s+commit)?[\s：:\x60]+([a-f0-9]{40})\b", section)
         if checked and opened:
             fail(n, "checked_after_open")
@@ -49,7 +71,16 @@ def layout(body):
         opened = opened or not checked
         gates.append(dict(number=n, checked=checked, cases=cases, versions=versions,
                           line=section.split("\n", 1)[0]))
-    return gates, errors
+    return gates, errors, "\n".join(outside)
+
+
+def layout(body):
+    """The Gates a created issue is checked against. A body the old reading accepts keeps that exact
+    result, so issues that work today never change; otherwise the strict reading decides."""
+    gates, errors, _ = sections(body, strict=False)
+    if not errors:
+        return gates, errors
+    return sections(body)[:2]
 
 
 GATE_LINE = re.compile(r"[ \t]*[-*] \[[ xX]\]\s+Gate\s+\d+\b")
@@ -107,7 +138,11 @@ def early_push(body):
 
 def lint(body):
     """Errors a new issue body must not have. Created issues keep using verify_plan."""
-    gates, errors = layout(body)
+    gates, errors, outside = sections(body)
+    defined = {case for gate in gates for case in gate["cases"]}
+    undefined = unique(case for case in CASE.findall(outside) if case not in defined)
+    if undefined:
+        errors.append(dict(gate=None, reason="undefined_case", cases=undefined))
     errors += early_push(body)[2]
     errors += [dict(gate=gate["number"], reason="placeholder") for gate in gates
                if not gate["checked"] and not re.search(r"PASS\s*commit\s*[：:]?\s*待填", gate["line"])]

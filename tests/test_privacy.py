@@ -156,6 +156,16 @@ else:
         self.call("github", dict(action="issue", title="ok", body=good))
         self.assertEqual(len(self.post.read_text().splitlines()), 1)
 
+    def test_issue_checks_case_references(self):
+        gates = ("## Gates\n\n- [ ] Gate 1：抽題（PASS commit：待填）\n  - G1-AC1 抽一次\n  - G1-AC2 重抽\n\n"
+                 "## 測試邊界\n\n- 對應 G1-AC1、G1-AC2\n\n## 人工確認\n\n- [ ] G1-AC2：擁有者用手機完成一局\n")
+        bad = gates.replace("G1-AC2：擁有者", "G1-AC4：擁有者")
+        result = self.call("github", dict(action="issue", title="ok", body=bad), False)
+        self.assertEqual(result, dict(stop="privacy_blocked", category="invalid_layout"))
+        self.assertFalse(self.post.exists())
+        self.call("github", dict(action="issue", title="ok", body=gates))
+        self.assertEqual(len(self.post.read_text().splitlines()), 1)
+
     def test_issue_requires_progress_placeholder(self):
         body = "## Gates\n\n- [ ] Gate 1：清單\n  - G1-AC1 列出一項\n"
         result = self.call("github", dict(action="issue", title="ok", body=body), False)
