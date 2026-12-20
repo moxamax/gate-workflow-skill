@@ -77,6 +77,8 @@ print(json.dumps(result))
 
 
 SKILL = Path(__file__).resolve().parents[1] / "skills/gate-workflow"
+# The issue branch start of the v2 requirements change. Its whole scripts/ directory is the old version.
+V1_SCRIPTS = "842f28e698c114a5885458a635c89a1435c411e1"
 DRAFT_BODY = "- [ ] Gate 1：顯示清單（PASS commit：待填）\r\n  - G1-AC1  列出一項\r\n"
 # Gate checkboxes grouped together and cases in later sections: the layout gate.py cannot read.
 GROUPED = ("## Gates\n\n- [ ] Gate 1：抽題（PASS commit：待填）\n- [ ] Gate 2：整局（PASS commit：待填）\n"
@@ -435,6 +437,107 @@ class GateTest(unittest.TestCase):
         recovered = self.run_gate("recover", dict(plan=dict(fresh, id=identity), draft=old))
         self.assertEqual(recovered["issues"][0]["body"], created["body"])
         self.assertEqual(len(self.posts()), 1)
+
+    def scripts(self):
+        sys.path.insert(0, str(self.cli.parent))
+        try:
+            import comparison
+            import gate
+        finally:
+            sys.path.remove(str(self.cli.parent))
+        return comparison, gate
+
+    def requirements(self, body):
+        comparison, gate = self.scripts()
+        return comparison.requirements(gate, body, dict(method="merge", cadence="each"))
+
+    def test_requirements_ignore_progress(self):
+        sha = "0123456789abcdef" * 2 + "01234567"
+        body = "前言\n\n## Gates\n\n- [{}] Gate 1：清單{}\n  - G1-AC1 列出一項\n"
+        for kind in ("PASS", "自驗"):
+            todos = [f"（{kind} commit：待填）", f"（{kind} commit 待填）", f"（{kind} commit：　）",
+                     f"（{kind} commit：）", f"（{kind}：待填）"]
+            dones = [f"（{kind} commit：{sha}）", f"（{kind} commit：`{sha}`）", f"（{kind}：{sha}）"]
+            expected = self.requirements(body.format(" ", todos[0]))
+            self.assertTrue(expected.startswith("v2:"))
+            for label in todos[1:]:
+                self.assertEqual(self.requirements(body.format(" ", label)), expected, label)
+            for label in dones:
+                self.assertEqual(self.requirements(body.format("x", label)), expected, label)
+            self.assertEqual(self.requirements(body.format(" ", f"({kind} commit: 待填)")),
+                             self.requirements(body.format("x", f"({kind} commit: `{sha}`)")))
+
+    def test_requirements_keep_text(self):
+        line = "- [ ] Gate {}：{}（PASS commit：待填）\n"
+        body = (line.format(1, "勾選與填入 PASS commit 不算內文變動") + "  說明 PASS commit：待填\n"
+                "  - G1-AC1 列出一項\n" + line.format(2, "自驗 commit 流程") + "  - G2-AC1 篩選\n"
+                "\n- [ ] 人工確認 G1-AC1\n")
+        expected = self.requirements(body)
+        sha = "a" * 40
+        for old, new in [("列出一項", "列出二項"), ("- [ ] 人工確認", "- [x] 人工確認"),
+                         ("說明 PASS commit：待填", f"說明 PASS commit：{sha}"),
+                         ("說明 PASS commit：待填", "說明"),
+                         ("PASS commit 不算", "PASS 不算"), ("自驗 commit 流程", "流程"),
+                         ("Gate 2：", "Gate 2：新")]:
+            self.assertNotEqual(self.requirements(body.replace(old, new, 1)), expected, new)
+
+    def locators(self):
+        import sqlite3
+        with sqlite3.connect(self.main / ".git/gate-workflow/reviews.sqlite3") as db:
+            return [row[0] for row in db.execute("SELECT requirements FROM locators")]
+
+    def test_pass_commit_is_progress(self):
+        data = self.final_review(todo="（PASS commit：　）", mark="（{kind} commit：`{version}`）")
+        self.assertIn("（PASS commit：`", data["body"])
+        self.assertTrue(all(item.startswith("v2:") for item in self.locators()))
+        data["origin"] = self.base_sha
+        self.assertEqual(self.run_gate("review_next", data)["step"], "deliver")
+        data["body"] = data["body"].replace("G1-AC1 核對", "G1-AC1 核對兩次")
+        data["plan"]["fingerprint"] = sha256(json.dumps(data["body"], ensure_ascii=False).encode()).hexdigest()
+        self.update_first(body=data["body"])
+        self.assertEqual(self.run_gate("review_next", dict(data, request="changed"))["step"], "recheck")
+
+    def v1_cli(self):
+        target = self.base / "v1"
+        target.mkdir()
+        archive = subprocess.check_output(["git", "-C", str(SKILL.parents[1]), "archive",
+                                           V1_SCRIPTS + ":skills/gate-workflow"])
+        subprocess.run(["tar", "-x", "-C", str(target)], input=archive, check=True)
+        return target / "scripts/gate.py"
+
+    def test_v1_locator_upgrade(self):
+        current, self.cli = self.cli, self.v1_cli()
+        self.final_review()
+        old = self.cli
+        stored = self.locators()
+        self.assertTrue(stored and not any(item.startswith("v2:") for item in stored))
+        for done, step in ((0, "mark_pass"), (1, "deliver")):
+            data = dict(self.comparison(done=done, report=self.report), origin=self.base_sha)
+            data.pop("guess")
+            steps = []
+            for cli in (old, current):
+                self.cli = cli
+                steps.append(self.run_gate("review_next", dict(data, request=f"{done}-{cli.parent}")))
+            self.assertEqual(steps[0], steps[1])
+            self.assertEqual(steps[1]["step"], step)
+
+    def test_lint_placeholder(self):
+        bare = "- [ ] Gate 1：清單\n  - G1-AC1 列出一項\n"
+        self.assertEqual(self.lint(bare, ok=False)["errors"], [dict(gate=1, reason="placeholder")])
+        for label in ("（PASS commit：待填）", "（PASS commit 待填）", "(PASS commit:待填)"):
+            self.lint(bare.replace("清單", "清單" + label))
+        done = f"- [x] Gate 1：清單（PASS commit：{'a' * 40}）\n  - G1-AC1 列出一項\n"
+        self.lint(done + bare.replace("1", "2"), ok=False)
+        bad = dict(self.draft, issues=[dict(title="清單", body=bare)])
+        self.assertEqual(self.run_gate("show", bad, ok=False)["errors"], [dict(gate=1, reason="placeholder")])
+        plan = self.run_gate("show", self.draft)
+        self.assertEqual(self.run_gate("revise", dict(plan=plan, draft=bad), ok=False)["stop"], "invalid_layout")
+
+    def test_placeholder_keeps_snapshot(self):
+        self.review_start()
+        data = self.comparison(3, 1, each=False, todo="沒有佔位")
+        data["guess"]["step"] = "self"
+        self.assertEqual(self.run_gate("review_compare", data)["state"], "same")
 
     def test_lost_receipt(self):
         plan = self.ready()
@@ -818,16 +921,17 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.run_gate("review_prompt", prompt), dict(state="pending"))
         self.assertFalse(self.posts())
 
-    def final_review(self, method="merge"):
+    def final_review(self, method="merge", **labels):
         self.bound_topic()
         self.context = dict(issue=41, gate=1, worktree=str(self.root), handoff=1,
                             bases=dict(gate=self.base_sha, integration=self.base_sha),
                             **self.run_gate("candidate", {}))
-        start = dict(self.routing(method=method), request="one", context=self.context)
+        start = dict(self.routing(method=method, **labels), request="one", context=self.context)
         start["handoff"] = self.comment(1)
         (self.base/"comments").write_text(json.dumps([start["handoff"]]))
         report = self.observed(start, ["PASS", "PASS"])
-        data = self.comparison(done=1, method=method, report=report)
+        self.report = report
+        data = self.comparison(done=1, method=method, report=report, **labels)
         data.pop("guess")
         data["checked_comments"] = [report["handoff"], report["comment"]]
         return data
@@ -2369,7 +2473,8 @@ elif payload:"""))
         self.assertEqual(self.run_gate("review_open", dict(
             start, request="next", replaces=proof))["state"], "pending")
 
-    def comparison(self, gates=1, done=0, each=True, method="merge", report=None):
+    def comparison(self, gates=1, done=0, each=True, method="merge", report=None,
+                   todo="PASS commit 待填", mark="{kind} commit {version}"):
         plan = dict(cadence="each" if each else "final", method=method, gates=[],
                     approved="approved version", overrides={})
         lines = ["逐 Gate 驗收" if each else "", "PR 交付" if method == "pr" else "直接合併"]
@@ -2380,7 +2485,7 @@ elif payload:"""))
             case = f"G{n}-AC1"
             plan["gates"].append(dict(number=n, checked=checked, kind=kind if checked else None,
                                       commit=version, cases=[case]))
-            label = f"{kind} commit {version}" if checked else "PASS commit 待填"
+            label = mark.format(kind=kind, version=version) if checked else todo
             lines.extend([f"- [{'x' if checked else ' '}] Gate {n}　標題。{label}", f"  - {case} 核對"])
         body = "\n".join(lines)
         plan["fingerprint"] = sha256(json.dumps(body, ensure_ascii=False).encode()).hexdigest()

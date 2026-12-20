@@ -47,13 +47,17 @@ def layout(body):
         if len(versions) != (1 if checked else 0):
             fail(n, "commit_mismatch")
         opened = opened or not checked
-        gates.append(dict(number=n, checked=checked, cases=cases, versions=versions))
+        gates.append(dict(number=n, checked=checked, cases=cases, versions=versions,
+                          line=section.split("\n", 1)[0]))
     return gates, errors
 
 
 def lint(body):
     """Errors a new issue body must not have. Created issues keep using verify_plan."""
-    return layout(body)[1]
+    gates, errors = layout(body)
+    errors += [dict(gate=gate["number"], reason="placeholder") for gate in gates
+               if not gate["checked"] and not re.search(r"PASS\s*commit\s*[：:]?\s*待填", gate["line"])]
+    return sorted(errors, key=lambda error: error["gate"] or 0)
 
 
 def verify_plan(g, body, plan):
@@ -91,12 +95,32 @@ def normalized_body(g, body, plan):
     return normalized
 
 
-def requirements(g, body, plan):
-    # Ignore only recorded progress, never the text of an acceptance case.
+def requirements_v1(g, body, plan):
+    # Locators stored before v2 carry no prefix and keep this exact comparison.
     normalized = normalized_body(g, body, plan)
     normalized = re.sub(r"(?m)^([ \t]*[-*] )\[[xX]\](?=\s+Gate\s+\d+)", r"\1[ ]", normalized)
     normalized = re.sub(r"(?:PASS|自驗)(?:\s+commit)?[\s：:\x60]+(?:[a-f0-9]{40}\b|待填)", "PASS", normalized)
     return g.digest([normalized, plan["method"], plan["cadence"]])
+
+
+# A progress mark ends a Gate line: a placeholder, a bare or backquoted SHA, or nothing after a colon.
+PROGRESS = re.compile(r"(?:PASS|自驗)(?:[ \t]+commit)?(?:[ \t　：:]+(?:\x60[a-f0-9]{40}\x60|[a-f0-9]{40}\b|待填)"
+                      r"|[ \t　]*[：:][ \t　]*)(?=[）)\s]*$)")
+
+
+def requirements(g, body, plan):
+    # Ignore only the checkbox and trailing progress mark of each Gate line, never other text.
+    lines = normalized_body(g, body, plan).split("\n")
+    for index, line in enumerate(lines):
+        if re.match(r"[ \t]*[-*] \[[ xX]\]\s+Gate\s+\d+", line):
+            line = re.sub(r"^([ \t]*[-*] )\[[xX]\]", r"\1[ ]", line)
+            lines[index] = PROGRESS.sub("PASS", line, count=1)
+    return "v2:" + g.digest(["\n".join(lines), plan["method"], plan["cadence"]])
+
+
+def same_requirements(g, stored, body, plan):
+    current = requirements if stored.startswith("v2:") else requirements_v1
+    return stored == current(g, body, plan)
 
 
 def verify_history(g, db, plan, gate, rounds, rows):
@@ -260,7 +284,7 @@ def run(g, root, repo, data, timeout, *, formal=False):
                 check(locator and locator["head"] == context["head"])
                 if plan["gates"][-1]["checked"]:
                     check(active["effect"] == "reset" and context["head"] == plan["gates"][-1]["commit"])
-                revised = locator["requirements"] != requirements(g, body, plan)
+                revised = not same_requirements(g, locator["requirements"], body, plan)
         held = rulings.assess(g, db, issue, before, facts, counts, formal)
     last = gate == len(plan["gates"])
     complete = plan["gates"][-1]["checked"]

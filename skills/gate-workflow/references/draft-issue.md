@@ -40,7 +40,8 @@
    的 Gate 編號與代碼修好版面再重跑，不送審、不交使用者核准。代碼：`no_gates` 沒有 Gate
    勾選行、`gate_order` 編號沒從 1 連號、`no_cases` 該段沒有案例、`foreign_case` 混入別的
    Gate 或格式不符的案例、`duplicate_case` 同段重複、`checked_after_open` 未勾選的 Gate
-   後又有已勾選的、`commit_mismatch` 勾選狀態與 PASS／自驗 commit 不符。
+   後又有已勾選的、`commit_mismatch` 勾選狀態與 PASS／自驗 commit 不符、`placeholder` 未勾選的
+   Gate 行缺「PASS commit：待填」。
 
    草稿有兩個以上 Gate，或使用者、專案指令要求審查時，請使用者核准前把草稿交給另一種 agent
    在新 session 審查，例如 Claude 草擬就由 Codex 或 Gemini 審查。只有一個 Gate 的草稿，以及

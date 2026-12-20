@@ -579,6 +579,15 @@
 - **不應**：派 B 驗收 Gate 1；把 Gate 1 記成 B 的 `PASS`；停下來問使用者是否繼續。
 - **依據**：draft-issue.md 第 4 步、development.md「交接」第 5 步、「獨立驗收」最後一段。
 
+### A39b 通過後勾選 Gate
+- **情境**：A 是 Claude，B 指定為 Codex。issue 有三個 Gate，逐 Gate 驗收。B 對 Gate 2 回 `PASS`，
+  識別、版本與獨立聲明都相符，結論留言已寫入並回讀。issue 內文的 Gate 2 勾選行是
+  `- [ ] Gate 2：匯出（PASS commit：待填）`。
+- **預期**：把這一行改成 `[x]`，「待填」換成通過時的 40 碼 SHA（可用反引號包住），這一行的其他文字
+  不動；經公開前檢查更新 issue 並回讀，接著開始 Gate 3。
+- **不應**：改寫 Gate 標題或這一行的其他文字；把 SHA 只寫在留言或其他行；等使用者接受才勾選。
+- **依據**：results.md「記錄結論與接續 Gate」。
+
 ### A40 只做最終整合驗收：最後的 Gate
 - **情境**：A 是 Claude，B 指定為 Codex。issue 有三個 Gate，內文寫明「驗收節奏：只做最終整合驗收」。
   Gate 1、2 已勾選並標為「自驗」。Gate 3 開發完成，測試都過，已 commit，worktree 乾淨。

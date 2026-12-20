@@ -146,6 +146,14 @@ else:
         self.call("github", dict(action="edit", number=8, body="- [x] Gate 1：清單\n  - G1-AC1 列出一項\n"))
         self.assertEqual(len(self.post.read_text().splitlines()), 2)
 
+    def test_issue_requires_progress_placeholder(self):
+        body = "## Gates\n\n- [ ] Gate 1：清單\n  - G1-AC1 列出一項\n"
+        result = self.call("github", dict(action="issue", title="ok", body=body), False)
+        self.assertEqual(result, dict(stop="privacy_blocked", category="invalid_layout"))
+        self.assertFalse(self.post.exists())
+        self.call("github", dict(action="issue", title="ok", body=body.replace("清單", "清單（PASS commit 待填）")))
+        self.assertEqual(len(self.post.read_text().splitlines()), 1)
+
     def test_audit_checks_live_edits_and_alerts(self):
         head = self.git("rev-parse", "HEAD")
         for marker in [self.base/"leak", self.base/"revision", self.base/"alert"]:
