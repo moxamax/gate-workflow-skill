@@ -144,6 +144,7 @@ B15 核對工具的實際讀取順序與初判，確認進入第 3 步才讀 com
 | 2026-12-20 | Gate 3，起點 `c7eb074` | Codex CLI 0.177.4 唯讀 low、Claude Code 2.1.347 經 claude_case.py | A8–A11、A13、A15b、A23、A37、A38、A45、A46、A64–A71、A73、A76–A80、A82、A84–A88、Q13 | 補測後各 32/32 | 首輪 Claude A67 漏明列 REWORK 加一，補混合退件計數後重驗 A11、A64–A70、A76、A85。Claude A64 把同輪兩側重複計次，補兩輪算例後再驗 A64–A67、A69、A70、A76。CLI 122/122，公開檢查 22/22。影子與正式固定重播均無已知誤放或錯停。 |
 | 2026-12-20 | Gate 1，起點 `842f28e` | Codex CLI 0.177.4 唯讀 low、Claude Code 2.1.347 經 claude_case.py | A4、A4d、A4e、A5h、P10、P18 | 各 5/6 符合 | 受測版 `f90c962`。驗收時發現兩者的 A4d 都漏答附上 `lint_body` 結果，原記各 6/6 有誤，見下一列補驗。新增送審前版面不合、建單被擋與展示被擋三題，另重跑依據改到的 A4、A5h、P10。CLI 126/126，含 lint_body 錯誤代碼、show／revise／recover 只檢查未建單草稿；新測試在起點版本失敗。公開檢查 23/23，含 issue 版面錯誤時模擬 gh 沒有寫入、正確時寫入一次、edit 不受影響。 |
 | 2026-12-20 | Gate 1 補驗，起點 `e6e1481` | Codex CLI 0.177.4 唯讀 low、Claude Code 2.1.347 經 claude_case.py | A4d、A4、A5b | 各 3/3 符合 | draft-issue.md 第 5 步原本只在 draft-review.md 寫要附 `lint_body` 結果，agent 版面未修好前不讀該檔。改在第 5 步寫明回 `ok` 後附上結果，重跑 A4d 與依據含審查資料清單的 A4、A5b。Codex 的 A5b 另指出單一 Gate 略過與使用者要求審查的句子可能重疊，屬既有措辭，不在本單範圍。 |
+| 2026-12-20 | Gate 2，起點 `812ab7e` | Codex CLI 0.177.4 唯讀 low、Claude Code 2.1.347 經 claude_case.py | A39、A39b | Claude 2/2；Codex A39b 符合，A39 部分符合 | 受測版 `ef4ef7f`。新增 A39b（PASS 後只改勾選與「待填」）。Codex 的 A39 初跑沒寫 Gate 2 的 diff 起點是自驗 commit；原題重跑一次與起點 `812ab7e` 的回答相同，只在引用的原文帶到「後續 Gate 是上一個 PASS（或自驗）commit」。A39 的依據檔本 Gate 沒有改動。CLI 132/132，含 v2 正規化、`v2:` 前綴、用 `842f28e` 整份技能目錄開回合後升級，以及 `placeholder`；新測試在起點版本 5 項失敗、相容性 2 項通過。公開檢查 24/24。 |
 
 ## 單張派送閱讀量
 
