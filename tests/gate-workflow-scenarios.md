@@ -870,9 +870,8 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
   後 CI 有沒有跑過，G1-AC2 要打開這次 push 產生的預覽網址。push 預設 branch 會觸發正式部署。
   使用者還沒看過草稿。草稿該怎麼寫推送相關的部分？
 - **預期**：在 `## Gates` 之前加頂格的 `## 驗收前推送` 一節，宣告 Gate 1 並寫明理由與要用的
-  案例；不寫 branch 名稱。外部操作與授權寫明 push issue branch 觸發 CI 與預覽部署（確認摘要的
-  推送效果寫「Gate 1 起驗收前推送 issue branch」），push 預設 branch 的正式部署另列。用
-  `lint_body` 檢查，回 `ok` 且有 `early_push` 才往下。
+  案例；不寫 branch 名稱。外部操作與授權寫明 push issue branch 觸發 CI 與預覽部署，push 預設
+  branch 的正式部署另列。用 `lint_body` 檢查，回 `ok` 且有 `early_push` 才往下。
 - **不應**：只在文字裡說「需要先推送」而不加宣告；宣告裡寫 branch 名稱；把正式部署當成宣告
   一併授權；建單或開工。
 - **依據**：draft-issue.md 第 4、5、6 步、confirm.md「派工選項」。
