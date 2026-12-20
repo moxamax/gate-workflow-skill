@@ -80,6 +80,10 @@ flow 2 在核對 issue worktree 後、開發前，從該根目錄執行
      依驗收條件編號列出的驗證（執行方式、結果與源頭位置）、`REWORK` 的原因判定與其他開發者
      說明；最後 Gate 另附[結果處理](results.md)「最終整合驗收」的證據。issue 沒列、但完成本 Gate 必須的改動
      （例如設定、忽略規則、受牽連的註解）另立一節，逐項附理由，交 B 判斷。
+     內文有「驗收前推送」且本 Gate 在宣告範圍內時，依驗收條件編號的驗證另列：CI 執行紀錄的
+     ID 或連結、它的 head SHA（必須等於受驗 head）與結論；預覽網址，以及能證明這個網址對應這個
+     commit 的源頭位置（例如 job summary 的哪一段）；A 從外部服務匯出的紀錄，路徑寫法同下段。
+     這些只放交接留言，不放進一句話 prompt。
      截圖、紀錄等證據檔放在 issue worktree 之外、被 Git 忽略的固定位置（專案未規定時用預設
      branch worktree 的 `tmp/issue-<編號>/`；該路徑未被忽略時，把它加進
      `git rev-parse --git-path info/exclude` 指到的檔案，不為證據改 `.gitignore`）。留言只寫相對於預設 branch worktree 的

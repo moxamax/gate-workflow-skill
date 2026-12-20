@@ -61,6 +61,16 @@ B 依 `references/reviewer.md` 分別判定，兩者都 PASS 才收尾。只做�
 必要文件及相關 commits 都須先完成。另記錄預計合併的預設 branch 與當時 SHA，供結案時核對
 目標變動。最終整合的交接、B 結論及 PASS 紀錄都要綁定受驗 head、目標 commit 和候選 tree 三個完整 SHA。PR 已合併後依[交付核對](delivery.md)驗實際組合。合併前目標變動時原組合失效，讓出名額、重新試合併並交 B 重驗新組合。
 
+內文有「驗收前推送」，且最終整合要用遠端 CI 或預覽證據時，先比對
+`git rev-parse <受驗 head>^{tree}` 與 candidate 回傳的 tree。相同（例如預設 branch 在
+issue 開始後沒動）時，CI 跑的就是候選內容，遠端證據可沿用到最終整合。不同時先不交接：
+
+1. 把最新的預設 branch 用一般 merge 併進 issue branch（不 rebase），跑適用驗證並 commit。
+2. 用 `privacy.py push` 推送新 head，等 CI 跑完。
+3. 重做 candidate，確認候選 tree 等於新 head 的 tree，再交接。
+
+沒有宣告的 issue 照舊只做隔離試合併，不併入預設 branch、不推送。
+
 整合驗收與後續補驗歸最後 Gate 管理，範圍是整張 issue；跨 Gate 回歸屬此次返工範圍，不能
 因較早 Gate 曾 PASS 而排除。版本核對、證據紀錄、受阻與退件都沿用「記錄結論與接續 Gate」流程，返工計數接續
 最後 Gate。結論是退件或受阻時，最後 Gate 保持或恢復未勾選，保留歷史 PASS 紀錄並標明目前

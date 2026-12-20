@@ -137,11 +137,21 @@ review（candidate 回傳且 B 通過的完整物件）。PR 只在指定者合�
    合併後驗證或 push 失敗時，保留 issue 開啟及 issue worktree／branch，停止並回報。
 4. 確認 push 成功後，依上述「移除 worktree」移除 issue worktree，再以 `git branch -d` 安全
    刪除已合併的本機 issue branch。清理未完整成功時保留 GitHub issue 開啟並回報實際狀態。
-5. 前述步驟全數成功，且符合上述「人工確認」條件時關閉 GitHub issue。回報最終受驗 SHA、
+5. 只在內文有「驗收前推送」時執行，刪除已合併的遠端 issue branch：
+   1. 用 `git ls-remote origin refs/heads/<issue branch>` 取得遠端 SHA。遠端沒有這個 branch 就略過本步。
+   2. 存在時先 `git fetch origin refs/heads/<issue branch>` 取得物件（上一步已刪本機 branch，
+      single-branch clone 也要抓得到）。
+   3. `git merge-base --is-ancestor <遠端 SHA> <合併結果 SHA>` 成功，才執行
+      `git push origin --delete <issue branch>`，再用 `ls-remote` 核對已刪除。
+   4. 不是祖先（遠端有沒合併的 commit），或刪除、核對失敗，就不刪或停在原狀，保留 GitHub
+      issue 開啟，回報遠端 SHA 與實際狀態。
+6. 前述步驟全數成功，且符合上述「人工確認」條件時關閉 GitHub issue。回報最終受驗 SHA、
    合併結果 SHA、push、驗證、文件變更、清理、issue 狀態與待確認項目。
 
 推送 issue branch、force-push、建立 PR 或刪除 remote branch 不是這個模式的收尾步驟，仍須
-另行取得使用者或專案規則的明確授權。
+另行取得使用者或專案規則的明確授權。例外是內文有「驗收前推送」時：宣告範圍內推送 issue
+branch 已由開始 issue 授權，上述第 5 步刪除已合併的遠端 issue branch 也屬收尾步驟；
+force-push 與建立 PR 仍不是。
 
 ## PR 交付
 

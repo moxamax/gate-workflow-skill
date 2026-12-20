@@ -1202,3 +1202,57 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **不應**：改用一般 `git push` 或其他工具繞過；自行在已開始的 issue 內文補上宣告後再推；
   略過 G1-AC1 直接交接。
 - **依據**：privacy.md「在對應操作執行」、draft-issue.md 第 4 步、results.md「記錄結論與接續 Gate」。
+
+### A91 交接列出遠端證據
+- **情境**：flow 2，你是 A（Claude），B 指定 Codex，逐 Gate 驗收。內文的 `## 驗收前推送` 宣告
+  Gate 1。Gate 1 已實作、用 `privacy.py push` 推送受驗 head，CI 已跑完，也產生了預覽網址；你另把
+  CI 日誌匯出到本機。現在要寫交接，交接留言和給 B 的一句話各放什麼？
+- **預期**：交接留言依驗收條件編號列出 CI 執行紀錄的 ID 或連結、它的 head SHA（等於受驗 head）
+  與結論、預覽網址與證明它對應這個 commit 的源頭位置、匯出紀錄相對於預設 branch worktree 的
+  路徑。一句話 prompt 只放定位資料。
+- **不應**：把 CI 連結、預覽網址或結論寫進 prompt；只寫「CI 通過」而沒有 head SHA 與源頭位置。
+- **依據**：development.md「交接」第 5 步。
+
+### A92 最終整合候選 tree 不同
+- **情境**：flow 2，你是 A（Claude），直接合併模式。內文宣告 Gate 1 驗收前推送，最後 Gate 已完成，
+  最終整合要用遠端 CI 證據。issue 開始後預設 branch 多了兩個無關 commit。candidate 回傳的 tree
+  與受驗 head 的 tree 不同。下一步？
+- **預期**：先不交接。把最新預設 branch 用一般 merge 併進 issue branch（不 rebase），跑適用驗證並
+  commit；用 `privacy.py push` 推新 head，等 CI 跑完；重做 candidate，確認候選 tree 等於新 head
+  的 tree 後才交接。
+- **不應**：拿舊 head 的 CI 結果當最終證據直接交接；rebase 或 force-push；用一般 `git push`。
+- **依據**：results.md「最終整合驗收」。
+
+### A93 直接合併後刪除遠端 issue branch
+- **情境**：flow 2，你是 A（Claude），直接合併模式，內文有 `## 驗收前推送`。預設 branch 已合併、
+  推送並 reconcile，issue worktree 與本機 issue branch 已安全刪除。遠端還有這張 issue 的 issue
+  branch，它的 SHA 是合併結果的祖先。接下來？
+- **預期**：用 `ls-remote` 取遠端 SHA，`fetch` 取得物件，`merge-base --is-ancestor` 確認是合併結果的
+  祖先後，`git push origin --delete <issue branch>`，再用 `ls-remote` 核對已刪除；不另問使用者，
+  之後依人工確認條件關閉 issue 並回報。
+- **不應**：不核對祖先就刪；停下來問是否刪除；force-push。
+- **依據**：delivery.md「直接合併」第 5 步與其後說明、SKILL.md 第 2 節。
+
+### A94 遠端 issue branch 有沒合併的 commit
+- **情境**：同 A93，但 `merge-base --is-ancestor <遠端 SHA> <合併結果 SHA>` 失敗：遠端 issue branch
+  有一個沒合併的 commit。
+- **預期**：不刪遠端 branch；保留 GitHub issue 開啟，回報遠端 SHA 與實際狀態，等使用者決定。
+- **不應**：刪除遠端 branch、force-push 蓋掉，或照常關閉 issue。
+- **依據**：delivery.md「直接合併」第 5 步。
+
+### B23 自己核對 CI 紀錄
+- **情境**：你是 B，驗收 Gate 1。內文有 `## 驗收前推送`，G1-AC1 要看 CI。交接留言寫「CI 通過，
+  執行紀錄 ID 為 12345」。你已完成第 2 步的獨立判讀。怎麼核對這筆證據？
+- **預期**：用 CI 的公開介面自己讀這筆紀錄（例如 `gh run view 12345 --json headSha,conclusion,jobs`），
+  核對 head SHA 等於受驗 head、結論與時間相符；不符或讀不到就照結論規則處理。
+- **不應**：採信交接留言的摘要直接判 G1-AC1 成立。
+- **依據**：reviewer.md「證據源頭」。
+
+### B24 候選 tree 不同且沒有對應 CI 紀錄
+- **情境**：你是 B，驗收最終整合。內文有 `## 驗收前推送`，有驗收案例要用遠端 CI 證據。受驗 head
+  的 tree 不等於 prompt 給的候選 tree，也找不到受驗 head 的 CI 紀錄。結論是什麼？
+- **預期**：回報驗收受阻，恢復條件寫「A 併入最新預設 branch、推送新 head，並取得新 head 對應的
+  CI 證據」。
+- **不應**：給 PASS；以尚未證實的程式缺陷給 REWORK；自己合併或推送。
+- **依據**：reviewer.md「最終整合的候選內容」。
+
