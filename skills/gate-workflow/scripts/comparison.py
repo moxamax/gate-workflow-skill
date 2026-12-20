@@ -55,17 +55,25 @@ def layout(body):
 GATE_LINE = re.compile(r"[ \t]*[-*] \[[ xX]\]\s+Gate\s+\d+\b")
 
 
+def branch_name(name):
+    """A verification branch name: "/"-separated segments of A-Za-z0-9._-, no "..", no dot or .lock edges."""
+    return ".." not in name and all(
+        re.fullmatch(r"[A-Za-z0-9._-]+", part) and not part.startswith(".")
+        and not part.endswith(".") and not part.endswith(".lock") for part in name.split("/"))
+
+
 def early_push(body):
-    """Read the "驗收前推送" section: the Gates that may push the issue branch before the final PASS."""
+    """Read the "驗收前推送" section: the Gates that may push the issue branch before the final PASS,
+    and the verification branches the issue may push within those Gates."""
     lines = body.replace("\r\n", "\n").split("\n")
     heads = [i for i, line in enumerate(lines) if re.fullmatch(r"## 驗收前推送[ \t]*", line)]
     if not heads:
-        return [], []
+        return [], [], []
     first_gate = next((i for i, line in enumerate(lines) if GATE_LINE.match(line)), len(lines))
     if len(heads) > 1 or heads[0] > first_gate:
-        return [], [dict(gate=None, reason="early_push_position")]
+        return [], [], [dict(gate=None, reason="early_push_position")]
     known = {gate["number"] for gate in layout(body)[0]}
-    gates, errors = [], []
+    gates, branches, errors = [], [], []
 
     def fail(gate, reason):
         if dict(gate=gate, reason=reason) not in errors:
@@ -77,6 +85,14 @@ def early_push(body):
         if not line.strip():
             continue
         match = re.match(r"- Gate ([1-9]\d*)[：:][ \t]*\S", line)
+        branch = re.match(r"- 驗證 branch \x60([^\x60]+)\x60[：:][ \t]*\S", line)
+        if branch:
+            name = branch[1]
+            if not branch_name(name) or name in branches:
+                fail(None, "early_push_branch")
+            else:
+                branches.append(name)
+            continue
         if not match:
             fail(None, "early_push_format")
             continue
@@ -86,13 +102,13 @@ def early_push(body):
         gates.append(number)
     if not gates:
         fail(None, "early_push_format")
-    return sorted(set(gates)), errors
+    return sorted(set(gates)), sorted(branches), errors
 
 
 def lint(body):
     """Errors a new issue body must not have. Created issues keep using verify_plan."""
     gates, errors = layout(body)
-    errors += early_push(body)[1]
+    errors += early_push(body)[2]
     errors += [dict(gate=gate["number"], reason="placeholder") for gate in gates
                if not gate["checked"] and not re.search(r"PASS\s*commit\s*[：:]?\s*待填", gate["line"])]
     return sorted(errors, key=lambda error: error["gate"] or 0)

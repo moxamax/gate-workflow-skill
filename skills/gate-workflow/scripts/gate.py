@@ -403,21 +403,30 @@ def check_issue(repo, number, expected, started=None, *, legacy=False):
 
 
 def record_early_push(db, link, remote):
-    """Keep the early push Gates the start approved. Later edits, resumes and seals never change it."""
+    """Keep the early push Gates and verification branches the start approved.
+    Later edits, resumes and seals never change them."""
     import comparison
     body = text(remote["body"]) if link["plan"] else check_unmarked(remote)
-    gates, errors = comparison.early_push(body)
+    gates, branches, errors = comparison.early_push(body)
     db.execute("""CREATE TABLE IF NOT EXISTS early_pushes (
-        repo TEXT, issue INTEGER, gates TEXT, PRIMARY KEY(repo, issue))""")
-    db.execute("INSERT OR IGNORE INTO early_pushes VALUES (?, ?, ?)",
-               (link["repo"], link["issue"], json.dumps([] if errors else gates)))
+        repo TEXT, issue INTEGER, gates TEXT, branches TEXT, PRIMARY KEY(repo, issue))""")
+    if "branches" not in [column["name"] for column in db.execute("PRAGMA table_info(early_pushes)")]:
+        # A ledger from before verification branches: its rows read as declaring none.
+        db.execute("ALTER TABLE early_pushes ADD COLUMN branches TEXT")
+    db.execute("INSERT OR IGNORE INTO early_pushes(repo, issue, gates, branches) VALUES (?, ?, ?, ?)",
+               (link["repo"], link["issue"], json.dumps([] if errors else gates),
+                json.dumps([] if errors else branches)))
 
 
-def early_gates(db, repo, number):
+def early_record(db, repo, number):
+    """The recorded (gates, branches). Read only: an old table without branches declares none."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='early_pushes'").fetchone():
-        return []
-    row = db.execute("SELECT gates FROM early_pushes WHERE repo=? AND issue=?", (repo, number)).fetchone()
-    return json.loads(row["gates"]) if row else []
+        return [], []
+    row = db.execute("SELECT * FROM early_pushes WHERE repo=? AND issue=?", (repo, number)).fetchone()
+    if not row:
+        return [], []
+    branches = row["branches"] if "branches" in row.keys() else None
+    return json.loads(row["gates"]), json.loads(branches) if branches else []
 
 
 def bind(db, plan, item, number):
@@ -1263,10 +1272,13 @@ def guard_push(root, repo, data):
                         if not early_release(db, row):
                             raise
                 else:
-                    require(early_gates(db, row["repo"], row["issue"]), "missing_pass")
+                    require(early_record(db, row["repo"], row["issue"])[0], "missing_pass")
                     require(early_release(db, row), "undeclared_push")
             if db.execute("SELECT 1 FROM jobs WHERE repo=? AND state!='delivered'", (repo,)).fetchone():
                 require(data["branch"] != read(repo, "")["default_branch"], "missing_delivery")
+            if not row:
+                # Only reached for a branch other than the default: active work above already stopped it.
+                guard_commits(db, root, repo, data)
             return
         require(owner["state"] == "merging" and owner["wait"] == data.get("delivery")
                 and root.resolve() == primary(root, repo).resolve(), "wrong_delivery")
@@ -1294,19 +1306,47 @@ def guard_push(root, repo, data):
                        (head, uuid.uuid4().hex, owner["wait"]))
 
 
-def early_release(db, row):
-    """A push before the final PASS: the current Gate is within the declaration the start recorded."""
+def early_release(db, row, branch=None):
+    """A push before the final PASS: the current Gate is within the declaration the start recorded,
+    and the live declaration still matches it. branch names a verification branch; None is the issue branch."""
     import comparison
-    gates = early_gates(db, row["repo"], row["issue"])
-    if not gates:
+    gates, branches = early_record(db, row["repo"], row["issue"])
+    if not gates or (branch is not None and branch not in branches):
         return False
     body = read(row["repo"], f"issues/{row['issue']}")["body"] or ""
     found, errors = comparison.layout(body)
     if errors:
         return False
     current = next((gate["number"] for gate in found if not gate["checked"]), len(found))
-    declared, errors = comparison.early_push(body)
-    return current >= min(gates) and not errors and declared == gates
+    declared, named, errors = comparison.early_push(body)
+    return current >= min(gates) and not errors and declared == gates and named == branches
+
+
+def has_ref(root, name):
+    return subprocess.run(["git", "-C", str(root), "show-ref", "--verify", "--quiet", "refs/heads/" + name],
+                          capture_output=True).returncode == 0
+
+
+def guard_commits(db, root, repo, data):
+    """A push that matched no work may not carry another active issue's undelivered commits,
+    except to a verification branch that issue declared."""
+    rows = [row for row in db.execute(
+        """SELECT * FROM jobs WHERE seq IN (SELECT MAX(seq) FROM jobs WHERE repo=? GROUP BY issue)
+           AND repo=? AND flow=2 AND state!='delivered' AND topic IS NOT NULL""", (repo, repo))
+        if has_ref(root, row["topic"])]
+    if not rows:
+        return
+    tip = read(repo, "commits/" + read(repo, "")["default_branch"])["sha"]
+    require(subprocess.run(["git", "-C", str(root), "cat-file", "-e", tip + "^{commit}"],
+                           capture_output=True).returncode == 0, "stale_default_branch")
+    pushed = set(git(root, "rev-list", data["head"], "--not", tip).split())
+    hits = [row for row in rows
+            if pushed & set(git(root, "rev-list", "refs/heads/" + row["topic"], "--not", tip).split())]
+    if not hits:
+        return
+    owner = hits[0]
+    require(len(hits) == 1 and owner["state"] in ("claimed", "waiting_pr")
+            and early_release(db, owner, data["branch"]), "unbound_issue_commits")
 
 
 def verify_landing(root, row, step, method, *, live=False):
@@ -1558,9 +1598,11 @@ def run(root, action, data, timeout):
         require(not errors, dict(stop="invalid_layout", errors=errors))
         gates = comparison.layout(body)[0]
         result = dict(state="ok", gates=[{k: g[k] for k in ("number", "checked", "cases")} for g in gates])
-        early = comparison.early_push(body)[0]
+        early, branches, _ = comparison.early_push(body)
         if early:
             result["early_push"] = early
+        if branches:
+            result["verify_branches"] = branches
         return result
     routed = ("review_next", "review_prompt", "review_open", "register_snapshot", "ruling_status", "review_ruling")
     if action in routed or action in ("review_ready", "review_record", "review_compare"):

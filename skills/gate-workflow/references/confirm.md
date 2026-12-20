@@ -47,6 +47,7 @@ Codex／Codex CLI、Gemini／Gemini CLI、Antigravity／agy、Grok。
 推送觸發的部署及專案指定決定者照 [交付規則](delivery.md)。
 草稿有「驗收前推送」一節（見 [草擬規則](draft-issue.md) 第 4 步）時，push 欄寫出
 「Gate N 起驗收前推送 issue branch，觸發 <CI／預覽部署>」，N 是宣告中最小的 Gate。
+有驗證 branch 時一併寫出名稱與效果，例如「另推驗證 branch `ci-fail-check`，觸發 CI，驗完刪除」。
 
 ## 工具契約
 

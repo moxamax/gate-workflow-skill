@@ -87,7 +87,8 @@ Agent A 同時是協調者（管理 issue 狀態與接力）與開發者（只�
 與驗收紀錄更新，以及最終整合 PASS 後依交付模式收尾（步驟與例外見
 `references/delivery.md`）；Gate 1 另包含建立或沿用該 issue 的 branch／worktree。
 內文有「驗收前推送」一節時，另包含自宣告的最小 Gate 起用 `privacy.py push` 推送 issue
-branch，以及內文寫明的推送效果（格式見 `references/draft-issue.md` 第 4 步）。
+branch，內文宣告的驗證 branch 可在宣告範圍內推送與刪除，以及內文寫明的推送效果
+（格式見 `references/draft-issue.md` 第 4 步）。
 這些動作不另問；這不擴大第 1 節所列的外部操作。
 開始或續作 issue 的指令，就是使用者對該交付模式收尾動作的明確要求：直接合併時是合併並
 push 預設 branch，內文有「驗收前推送」時另含刪除已合併的遠端 issue branch；PR 交付時是 push issue branch、建立 PR，以及 PR 合併後刪除遠端 issue

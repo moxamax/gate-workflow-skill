@@ -39,11 +39,23 @@
      - Gate 1：push issue branch 觸發 CI 與預覽部署；G1-AC1、G1-AC2 要用執行紀錄與預覽網址驗收。
    ```
 
-   上例縮排兩格只為了不被當成真的宣告；實際內文的標題與宣告行都要頂格寫。宣告不寫 branch
-   名稱，能推的只有這張 issue 的 issue branch。放行範圍從宣告中最小的 Gate 開始，到最終
-   PASS 為止。推送觸發的效果照上句寫進外部操作與授權。使用者核准含這一節的內文並開始
-   issue，就授權了範圍內用 `privacy.py push` 推送 issue branch，以及內文寫明的推送效果。
-   開始後才加或改這一節不會生效，要追加就另開新單。
+   上例縮排兩格只為了不被當成真的宣告；實際內文的標題與宣告行都要頂格寫。Gate 宣告不寫 branch
+   名稱，能推的是這張 issue 的 issue branch。放行範圍從宣告中最小的 Gate 開始，到最終
+   PASS 為止。推送觸發的效果照上句寫進外部操作與授權。
+
+   需要另一個驗證 branch 時（例如推一個會讓測試失敗的 commit，確認失敗時不會部署），同一節
+   另加一行 `` - 驗證 branch `<名稱>`：<理由> ``，並寫明何時刪除：
+
+   ```markdown
+     - 驗證 branch `ci-fail-check`：推一個會讓測試失敗的 commit，確認失敗時不部署；G1-AC2 驗完就刪除。
+   ```
+
+   名稱用 `/` 分段，每段不能空、只用 `A-Za-z0-9._-`、不以 `.` 開頭或結尾、不以 `.lock` 結尾；
+   整個名稱不含 `..`。這一節至少要有一行 Gate 宣告，驗證 branch 才有放行範圍，範圍同 Gate 宣告。
+
+   使用者核准含這一節的內文並開始 issue，就授權了範圍內用 `privacy.py push` 推送 issue
+   branch、推送與刪除宣告的驗證 branch，以及內文寫明的推送效果。開始後才加或改這一節
+   （含驗證 branch 行）不會生效，而且 issue branch 與驗證 branch 的推送都會被擋下；要追加就另開新單。
 5. 送審或交給使用者前，先依第 6 步的版面寫好內文，再用 `lint_body` 檢查整份內文：
 
    ```sh
@@ -55,10 +67,12 @@
    勾選行、`gate_order` 編號沒從 1 連號、`no_cases` 該段沒有案例、`foreign_case` 混入別的
    Gate 或格式不符的案例、`duplicate_case` 同段重複、`checked_after_open` 未勾選的 Gate
    後又有已勾選的、`commit_mismatch` 勾選狀態與 PASS／自驗 commit 不符、`placeholder` 未勾選的
-   Gate 行缺「PASS commit：待填」。「驗收前推送」一節另有三個代碼：`early_push_format` 節內
-   有不是 `- Gate N：<理由>` 的行或沒有任何宣告、`early_push_gate` 宣告的 Gate 不存在或重複、
-   `early_push_position` 這一節出現兩次或放在第一個 Gate 勾選行之後。回 `ok` 且有這一節時，
-   結果另有 `early_push` 列出宣告的 Gate。
+   Gate 行缺「PASS commit：待填」。「驗收前推送」一節另有四個代碼：`early_push_format` 節內
+   有不是 `- Gate N：<理由>` 或 `` - 驗證 branch `<名稱>`：<理由> `` 的行，或沒有任何 Gate 宣告（只有驗證
+   branch 也算）、`early_push_gate` 宣告的 Gate 不存在或重複、`early_push_branch` 驗證 branch
+   名稱不符規則或同名宣告兩次、`early_push_position` 這一節出現兩次或放在第一個 Gate 勾選行
+   之後。回 `ok` 且有這一節時，結果另有 `early_push` 列出宣告的 Gate；有驗證 branch 時再加
+   `verify_branches`，列出排序後的名稱。
 
    草稿有兩個以上 Gate，或使用者、專案指令要求審查時，請使用者核准前把草稿交給另一種 agent
    在新 session 審查，例如 Claude 草擬就由 Codex 或 Gemini 審查。只有一個 Gate 的草稿，以及

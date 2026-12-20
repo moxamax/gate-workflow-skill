@@ -54,10 +54,20 @@ issue branch 原本只能在最終 PASS 後推送。開始時內文有核准的�
 （見 [草擬規則](draft-issue.md) 第 4 步）時，從宣告中最小的 Gate 起到最終 PASS 為止，
 可在 PASS 前從登記的 issue worktree 推送該 issue branch。只推 issue branch，不會 force-push。
 
+其他 branch 的推送看 commit，不看名稱：進行中 issue（flow 2、已綁定、本機還有 issue branch，
+含失聯待續作）還沒進預設 branch 的 commit，不能用別的名稱推出去。例外是該 issue 宣告的驗證
+branch，全部成立才放行：工作有人持有（已接手或待合併 PR）、目前 Gate 在宣告範圍內、即時內文的
+Gate 與驗證 branch 宣告都和開始時相同，且推送帶出的未交付 commit 只屬於這一張。驗證 branch
+從獨立的臨時 worktree 推送（見[開發流程](development.md)「驗證 branch」）。沒有進行中 issue
+時，推送行為不變。已啟用 `incrementalRepo` 時，遠端還沒有的驗證 branch 第一次推送會因為
+找不到遠端基準被 `unknown_remote_base` 擋下；這時請使用者決定是否暫時恢復完整檢查。
+
 交付保護擋下時類別是 `delivery_guard:<代碼>`：`missing_pass` 沒有宣告且尚無最終 PASS、
 `undeclared_push` 有宣告但目前 Gate 早於宣告，或內文的宣告在開始後被刪改、
 `wrong_head` 不是從登記的 issue worktree 推送或 head 與 PASS 不符、`wrong_branch` 分支名稱
 不是這張 issue 的 issue branch、`missing_delivery` 還有未交付的工作卻要推預設分支、
+`unbound_issue_commits` 推送帶有進行中 issue 未交付的 commit，又不符合驗證 branch 的放行條件、
+`stale_default_branch` 本機沒有遠端預設分支最新的 commit（先 `git fetch origin <預設分支>` 再推）、
 `changed_pass` 等其他代碼表示最終 PASS 紀錄已不成立。不要改用一般 `git push` 繞過。
 
 ## 推送範圍

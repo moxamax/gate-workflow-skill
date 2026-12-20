@@ -52,7 +52,10 @@ if payload:
 elif endpoint == "repos/example/demo":
     result = {"default_branch": "main"}
 elif "/commits/" in endpoint:
-    result = {"sha": (base / "tip").read_text()}
+    # default_tip, when present, is only what the API says the default branch is.
+    pinned = base / "default_tip"
+    use = pinned if endpoint.endswith("/commits/main") and pinned.exists() else base / "tip"
+    result = {"sha": use.read_text()}
 elif "/pulls/" in endpoint:
     result = json.loads((base / "pr").read_text())
 elif endpoint.split("/")[-2].isdigit() and "/comments?" in endpoint:
@@ -88,6 +91,9 @@ GROUPED = ("## Gates\n\n- [ ] Gate 1：抽題（PASS commit：待填）\n- [ ] G
            "- G2-AC1 重抽\n\n### Gate 3\n- G3-AC1 轉動\n\n## 測試邊界\n- 對應 G1-AC1、G2-AC1\n")
 # An early push declaration ends at the next heading, so the Gates heading follows it.
 EARLY = "## 驗收前推送\n\n- Gate {gate}：push issue branch 觸發 CI；用遠端執行紀錄驗收。\n\n## Gates\n\n"
+# The same declaration with a verification branch.
+VERIFY = ("## 驗收前推送\n\n- Gate {gate}：push issue branch 觸發 CI；用遠端執行紀錄驗收。\n"
+          "- 驗證 branch `ci-fail-check`：推一個會失敗的 commit，確認不部署。\n\n## Gates\n\n")
 TWO_GATES = ("- [ ] Gate 1：部署（PASS commit：待填）\n  - G1-AC1 看 CI\n"
              "- [ ] Gate 2：預覽（PASS commit：待填）\n  - G2-AC1 看預覽\n")
 
@@ -708,6 +714,180 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.early_record(), [[1]])
         self.run_gate("claim", dict(ticket=ticket, worker="w", source="runtime", targets=targets))
         self.assertEqual(self.early_record(), [[1]])
+
+    def test_lint_verify_branches(self):
+        two = VERIFY.replace("- 驗證", "- 驗證 branch `release/z-check`：第二個\n- 驗證")
+        self.assertEqual(self.lint(VERIFY.format(gate=1) + TWO_GATES)["verify_branches"], ["ci-fail-check"])
+        result = self.lint(two.format(gate=1) + TWO_GATES)
+        self.assertEqual(result["verify_branches"], ["ci-fail-check", "release/z-check"])
+        self.assertEqual(result["early_push"], [1])
+        self.assertNotIn("verify_branches", self.lint(EARLY.format(gate=1) + TWO_GATES))
+        self.assertEqual(self.lint(VERIFY.format(gate=1).replace("：推", ": 推") + TWO_GATES)["verify_branches"],
+                         ["ci-fail-check"])
+        branch = dict(gate=None, reason="early_push_branch")
+        for name in ("ci..x", "ci//x", "/ci", ".ci", "ci.lock", "ci/", "a/.b", "a./b", "ci x", "ci~1"):
+            with self.subTest(name=name):
+                body = VERIFY.replace("ci-fail-check", name).format(gate=1) + TWO_GATES
+                self.assertEqual(self.lint(body, ok=False), dict(stop="invalid_layout", errors=[branch]))
+        twice = VERIFY.replace("- 驗證", "- 驗證 branch `ci-fail-check`：又一次\n- 驗證")
+        self.assertEqual(self.lint(twice.format(gate=1) + TWO_GATES, ok=False)["errors"], [branch])
+        alone = "## 驗收前推送\n\n- 驗證 branch `ci-fail-check`：沒有 Gate\n\n## Gates\n\n" + TWO_GATES
+        self.assertEqual(self.lint(alone, ok=False)["errors"], [dict(gate=None, reason="early_push_format")])
+        for line in ("- 驗證 branch ci-fail-check：沒有反引號", "- 驗證 branch `ci-fail-check`：", "- 驗證 `ci`：少字"):
+            with self.subTest(line=line):
+                body = VERIFY.replace("- 驗證 branch `ci-fail-check`：推一個會失敗的 commit，確認不部署。", line)
+                self.assertEqual(self.lint(body.format(gate=1) + TWO_GATES, ok=False)["errors"],
+                                 [dict(gate=None, reason="early_push_format")])
+
+    def early_rows(self):
+        with closing(sqlite3.connect(self.main / ".git/gate-workflow/operations.sqlite3")) as db:
+            db.row_factory = sqlite3.Row
+            return {row["issue"]: dict(row) for row in db.execute("SELECT * FROM early_pushes")}
+
+    def test_verify_branches_recorded(self):
+        two = VERIFY.replace("- 驗證", "- 驗證 branch `release/z-check`：第二個\n- 驗證").format(gate=1)
+        self.bound_topic(two.replace("ci-fail-check", "zz-check") + TWO_GATES)
+        row = self.early_rows()[41]
+        self.assertEqual((json.loads(row["gates"]), json.loads(row["branches"])), ([1], ["release/z-check", "zz-check"]))
+
+    def test_verify_branches_invalid_record(self):
+        self.bound_topic(VERIFY.replace("ci-fail-check", "ci..x").format(gate=1) + TWO_GATES)
+        row = self.early_rows()[41]
+        self.assertEqual((json.loads(row["gates"]), json.loads(row["branches"])), ([], []))
+
+    def alias(self, name, start, contents=None):
+        folder = self.base / name
+        self.git("worktree", "add", "-qb", name, str(folder), start)
+        if contents:
+            self.save_files(folder, contents)
+        return folder
+
+    def end_job(self):
+        end = dict(ticket=self.ticket, worker="41", state="ended_unavailable", source="exit",
+                   check=self.exit_check())
+        self.assertEqual(self.run_gate("receipt", end, root=self.main)["state"], "ended")
+
+    def default_reads(self):
+        return [call for call in self.calls.read_text().splitlines() if "commits/main" in call]
+
+    def test_alias_push_blocked(self):
+        self.bound_topic()
+        self.fake_push(ok=True)
+        copy = self.alias("copy-7", self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.push_topic(ok=False, root=copy, branch="copy-7")["category"],
+                         "delivery_guard:unbound_issue_commits")
+        self.git("-C", str(copy), "reset", "-q", "--hard", self.base_sha)
+        self.save_files(copy, {"other": "unrelated"})
+        self.push_topic(root=copy, branch="copy-7")
+        self.assertEqual(self.push_topic(ok=False, root=self.main, branch="main")["category"],
+                         "delivery_guard:missing_delivery")
+        self.git("-C", str(copy), "reset", "-q", "--hard", self.git("rev-parse", "HEAD"))
+        self.end_job()
+        self.assertEqual(self.push_topic(ok=False, root=copy, branch="copy-7")["category"],
+                         "delivery_guard:unbound_issue_commits")
+
+    def test_alias_push_stale_default(self):
+        self.bound_topic()
+        self.fake_push(ok=True)
+        (self.base / "default_tip").write_text("0123456789abcdef0123456789abcdef01234567")
+        copy = self.alias("copy-7", self.base_sha, {"other": "unrelated"})
+        self.assertEqual(self.push_topic(ok=False, root=copy, branch="copy-7")["category"],
+                         "delivery_guard:stale_default_branch")
+
+    def test_push_without_active_issue(self):
+        self.start_main()
+        self.run_gate("preflight", dict(issues=[41]), ok=False)
+        self.main = self.root
+        self.assertTrue((self.main / ".git/gate-workflow/operations.sqlite3").exists())
+        self.fake_push(ok=True)
+        copy = self.alias("copy-7", self.base_sha, {"other": "unrelated"})
+        self.push_topic(root=copy, branch="copy-7")
+        self.assertEqual(self.default_reads(), [])
+
+    def test_push_issue_branch_gone(self):
+        self.bound_topic()
+        self.fake_push(ok=True)
+        head, gone, self.root = self.git("rev-parse", "HEAD"), self.root, self.main
+        self.git("worktree", "remove", "--force", str(gone))
+        self.git("branch", "-D", "reviewed")
+        copy = self.alias("copy-7", head)
+        before = self.default_reads()
+        self.push_topic(root=copy, branch="copy-7")
+        self.assertEqual(self.default_reads(), before)
+
+    def verify_topic(self, gate=1, body=None):
+        self.bound_topic(body or VERIFY.format(gate=gate) + TWO_GATES)
+        self.fake_push(ok=True)
+        return self.git("rev-parse", "HEAD")
+
+    def test_verify_branch_push(self):
+        head = self.verify_topic()
+        check = self.alias("ci-fail-check", head, {"fail": "red"})
+        self.push_topic(root=check, branch="ci-fail-check")
+        other = self.alias("ci-other", head, {"fail": "red"})
+        self.assertEqual(self.push_topic(ok=False, root=other, branch="ci-other")["category"],
+                         "delivery_guard:unbound_issue_commits")
+        self.update_first(body=EARLY.format(gate=1) + TWO_GATES)
+        self.assertEqual(self.push_topic(ok=False, root=check, branch="ci-fail-check")["category"],
+                         "delivery_guard:unbound_issue_commits")
+        self.update_first(body=VERIFY.format(gate=1) + TWO_GATES)
+        self.end_job()
+        self.assertEqual(self.push_topic(ok=False, root=check, branch="ci-fail-check")["category"],
+                         "delivery_guard:unbound_issue_commits")
+
+    def test_verify_branch_later_gate(self):
+        head = self.verify_topic(gate=2)
+        check = self.alias("ci-fail-check", head, {"fail": "red"})
+        self.assertEqual(self.push_topic(ok=False, root=check, branch="ci-fail-check")["category"],
+                         "delivery_guard:unbound_issue_commits")
+
+    def test_verify_branch_mixed(self):
+        head = self.verify_topic()
+        issues = json.loads(self.remote.read_text())
+        self.remote.write_text(json.dumps(issues + [dict(number=42, title="other", body="", state="open")]))
+        start = dict(targets=self.targets, issue=42, reply="go-42", source="checked", worker="42")
+        ticket = self.run_gate("direct", start, root=self.main)["ticket"]
+        second = self.alias("second", self.base_sha, {"second": "work"})
+        self.run_gate("bind_work", dict(ticket=ticket, role="A"), root=second)
+        check = self.alias("ci-fail-check", head)
+        self.git("-C", str(check), "-c", "user.name=Demo", "-c", "user.email=demo@users.noreply.github.com",
+                 "merge", "-q", "--no-edit", "second")
+        self.assertEqual(self.push_topic(ok=False, root=check, branch="ci-fail-check")["category"],
+                         "delivery_guard:unbound_issue_commits")
+
+    def test_verify_branch_added_later(self):
+        self.verify_topic(body=EARLY.format(gate=1) + TWO_GATES)
+        self.update_first(body=VERIFY.format(gate=1) + TWO_GATES)
+        self.assertEqual(self.push_topic(ok=False)["category"], "delivery_guard:undeclared_push")
+        self.update_first(body=EARLY.format(gate=1) + TWO_GATES)
+        self.push_topic()
+
+    def test_verify_branch_in_issue_worktree(self):
+        self.verify_topic()
+        self.git("switch", "-qc", "ci-fail-check")
+        self.assertEqual(self.push_topic(ok=False, branch="ci-fail-check")["category"],
+                         "delivery_guard:wrong_branch")
+
+    def test_early_push_old_table(self):
+        self.early_topic()
+        with closing(sqlite3.connect(self.main / ".git/gate-workflow/operations.sqlite3")) as db, db:
+            db.execute("DROP TABLE early_pushes")
+            db.execute("CREATE TABLE early_pushes (repo TEXT, issue INTEGER, gates TEXT, PRIMARY KEY(repo, issue))")
+            db.execute("INSERT INTO early_pushes VALUES ('example/demo', 41, '[1]')")
+        self.push_topic()
+        copy = self.alias("copy-7", self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.push_topic(ok=False, root=copy, branch="copy-7")["category"],
+                         "delivery_guard:unbound_issue_commits")
+        self.assertEqual(set(self.early_rows()[41]), {"repo", "issue", "gates"})
+        issues = json.loads(self.remote.read_text())
+        self.remote.write_text(json.dumps(issues + [dict(number=42, title="other", body="", state="open")]))
+        start = dict(targets=self.targets, issue=42, reply="go-42", source="checked", worker="42")
+        self.run_gate("direct", start, root=self.main)
+        rows = self.early_rows()
+        self.assertEqual(rows[41], dict(repo="example/demo", issue=41, gates="[1]", branches=None))
+        self.assertEqual(rows[42]["branches"], "[]")
+        self.save_files(self.root, {"file": "second"})
+        self.push_topic()
 
     def test_placeholder_keeps_snapshot(self):
         self.review_start()

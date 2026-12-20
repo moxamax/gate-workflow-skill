@@ -66,7 +66,8 @@ flow 2 在核對 issue worktree 後、開發前，從該根目錄執行
 
 5. flow 2 先依[正式派送](routing.md)取得 A 的下一步。A 自寫以下交接留言，
    回讀後才取回合及專給 B 的一句話。用該句核對下列定位，只送該句，不附工具輸入或 A 的結果。
-   交接含最終整合時，先依 [交付與結案](delivery.md)「隔離試合併」產生候選並驗證。
+   交接含最終整合時，先依 [交付與結案](delivery.md)「隔離試合併」產生候選並驗證，
+   並依下方「驗證 branch」核對宣告的驗證 branch 在遠端都已刪除。
    要派 B 的 Gate（逐 Gate 驗收時是每個 Gate，只做最終整合驗收時是最後 Gate）建立驗收交接；
    其餘 Gate 依「獨立驗收」末段自驗後開始下一個 Gate。
    **指定既有 B 時，發布交接留言前**依「獨立驗收」取得名額、重核並在原目標開新對話。
@@ -124,3 +125,19 @@ B 回報結論後停止，由 Agent A 依[結果處理](results.md)「記錄結�
 驗收節奏是「只做最終整合驗收」時（issue 內文沒寫「逐 Gate 驗收」就是；使用者開始時才指定
 節奏，先寫回內文），最後 Gate 之前的 Gate 不派 B：A 完成「開發與驗證」第 1 到 4 步後，把「交接」第 5 步交接留言的內容記為自驗留言，勾選該 Gate、
 把 commit 標為「自驗」，直接開始下一個 Gate。最後 Gate 照常交接，prompt 只列最終整合一種範圍。
+
+## 驗證 branch
+
+內文「驗收前推送」一節宣告了驗證 branch（格式見 [草擬規則](draft-issue.md) 第 4 步）時，
+只在宣告的 Gate 範圍內使用：
+
+1. 開在**獨立的臨時 worktree**：放在 issue worktree 之外，不用預設 branch worktree，也不用任何
+   進行中 issue 的 worktree。例如 `git -C "<issue worktree>" worktree add -b ci-fail-check
+   "../<repo 名稱>-issue-<編號>-ci-fail-check" <issue head>`。在 issue worktree 裡切過去推會被
+   `wrong_branch` 擋下。
+2. 在臨時 worktree 提交需要的 commit，用 `privacy.py push`（root 是臨時 worktree）推送。被擋下時
+   依[公開前檢查](privacy.md)的代碼處理，不改用一般 `git push`。
+3. 照內文寫的時機刪除：`git push origin --delete <名稱>`，再用
+   `git ls-remote origin refs/heads/<名稱>` 核對已刪除，接著移除臨時 worktree 和本機驗證 branch。
+4. 最終整合交接前，逐一核對宣告的驗證 branch 在遠端都已刪除，沒刪的照第 3 步刪；刪不掉就停止
+   並回報。
