@@ -84,6 +84,8 @@ flow 2 在核對 issue worktree 後、開發前，從該根目錄執行
      內文有「驗收前推送」且本 Gate 在宣告範圍內時，依驗收條件編號的驗證另列：CI 執行紀錄的
      ID 或連結、它的 head SHA（必須等於受驗 head）與結論；預覽網址，以及能證明這個網址對應這個
      commit 的源頭位置（例如 job summary 的哪一段）；A 從外部服務匯出的紀錄，路徑寫法同下段。
+     驗證 branch 的執行紀錄 head 不會等於受驗 head：改列它的 head SHA、受驗 head 是它的祖先
+     （`git merge-base --is-ancestor <受驗 head> <該 SHA>`），以及該 branch 在遠端已刪除的核對結果。
      這些只放交接留言，不放進一句話 prompt。
      截圖、紀錄等證據檔放在 issue worktree 之外、被 Git 忽略的固定位置（專案未規定時用預設
      branch worktree 的 `tmp/issue-<編號>/`；該路徑未被忽略時，把它加進
