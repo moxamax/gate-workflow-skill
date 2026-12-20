@@ -246,7 +246,20 @@ def issue_number(item):
     return item["number"]
 
 
-def comments(repo, data):
+# Only these author associations are collaborators; any other value or a missing field is external.
+COLLABORATORS = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
+def author(item):
+    user = item.get("user")
+    login = user.get("login") if isinstance(user, dict) else None
+    association = item.get("author_association")
+    return dict(login=login if isinstance(login, str) and login else None,
+                association=association if isinstance(association, str) else None)
+
+
+def discussion(repo, data):
+    """Every comment as (updated_at, body), plus each author, from the same page reads."""
     number = data["issue"]
     require(data["role"] == "A" and type(number) is int and number > 0, "invalid_reader")
     path = f"issues/{number}"
@@ -255,7 +268,7 @@ def comments(repo, data):
     require(issue_number(issue) == number and "pull_request" not in issue
             and type(count) is int and count >= 0 and text(issue["body"]) == text(data["body"]),
             "check_issue")
-    rows = {}
+    rows, authors = {}, {}
     page = 1
     while True:
         items = read(repo, f"{path}/comments?per_page=100&page={page}")
@@ -264,6 +277,7 @@ def comments(repo, data):
             key = item["id"]
             require(type(key) is int and key > 0 and key not in rows, "unstable_page")
             rows[key] = (text(item["updated_at"]), text(item["body"]))
+            authors[key] = author(item)
         require(len(rows) <= count, "unstable_page")
         if len(items) < 100:
             break
@@ -272,20 +286,34 @@ def comments(repo, data):
     require(len(rows) == count and issue_number(latest) == number
             and latest["comments"] == count and latest["body"] == issue["body"]
             and latest.get("updated_at") == issue.get("updated_at"), "unstable_page")
-    return rows
+    return rows, authors
+
+
+def comments(repo, data):
+    return discussion(repo, data)[0]
+
+
+def outsiders(authors):
+    return [key for key, who in authors.items() if who["association"] not in COLLABORATORS]
 
 
 def reading_context(data):
     return digest([text(data["body"]), data["completed"]])
 
 
-def register_comments(root, repo, data, rows, timeout):
+def register_comments(root, repo, data, rows, authors, timeout):
     require(data["full_read"] is True and data["completed"] is not None, "full_read_required")
     labels = data["comments"]
-    require(isinstance(labels, list) and len(labels) == len(rows), "check_comments")
+    external = outsiders(authors)
+    require(isinstance(labels, list), "check_comments")
+    require(not any(isinstance(label, dict) and type(label.get("id")) is int and label["id"] in external
+                    for label in labels),
+            "external_comment")
+    trusted = [(key, row) for key, row in rows.items() if key not in external]
+    require(len(labels) == len(trusted), "check_comments")
     records = []
     context = reading_context(data)
-    for (key, (updated, body)), label in zip(rows.items(), labels):
+    for (key, (updated, body)), label in zip(trusted, labels):
         require(type(label["gate"]) is int and label["gate"] > 0
                 and label["scope"] in ("gate", "integration", "issue")
                 and label["kind"] in ("handoff", "self", "pass", "other")
@@ -301,6 +329,9 @@ def register_comments(root, repo, data, rows, timeout):
         saved = db.execute("SELECT id FROM comment_notes WHERE repo=? AND issue=?",
                            (repo, data["issue"]))
         require(all(row["id"] in rows for row in saved), "missing_comment")
+        # Notes of comments whose author is no longer a collaborator are dropped, so deleting them later is fine.
+        db.executemany("DELETE FROM comment_notes WHERE repo=? AND issue=? AND id=?",
+                       [(repo, data["issue"], key) for key in external])
         db.executemany("INSERT OR REPLACE INTO comment_notes VALUES (?,?,?,?,?,?,?,?,?,?)", records)
     return dict(registered=len(records))
 
@@ -317,14 +348,18 @@ def comment_notes(root, repo, number):
             "SELECT * FROM comment_notes WHERE repo=? AND issue=?", (repo, number))}
 
 
-def comment_index(root, repo, data, rows):
+def comment_index(root, repo, data, rows, authors):
     notes = comment_notes(root, repo, data["issue"])
     require(notes.keys() <= rows.keys(), "missing_comment")
     context = reading_context(data)
     previous = len(data["completed"] or [])
+    external = outsiders(authors)
     index, needed = [], []
     for key, (updated, body) in rows.items():
         note = notes.get(key)
+        if key in external:
+            index.append([key, len(body), "external", None])
+            continue
         if not note:
             state = "new"
         elif note["updated"] != updated or note["fingerprint"] != digest(body):
@@ -339,7 +374,7 @@ def comment_index(root, repo, data, rows):
             if note["gate"] < previous or (note["gate"] == previous and kind == "handoff"):
                 continue
         needed.append(key)
-    return dict(index=index, read=needed)
+    return dict(index=index, read=needed, external=[dict(id=key, **authors[key]) for key in external])
 
 
 def inventory(plan):
@@ -1631,10 +1666,10 @@ def run(root, action, data, timeout):
         heads = data["completed"]
         require(heads is None or (isinstance(heads, list) and all(
             isinstance(h, str) and re.fullmatch("[a-f0-9]{40}", h) for h in heads)), "invalid_heads")
-        rows = comments(repo, data)
+        rows, authors = discussion(repo, data)
         if action == "register_comments":
-            return register_comments(root, repo, data, rows, timeout)
-        return comment_index(root, repo, data, rows)
+            return register_comments(root, repo, data, rows, authors, timeout)
+        return comment_index(root, repo, data, rows, authors)
     if action == "candidate":
         return candidate(root, repo, data)
     if action in ("land", "reconcile", "retry_push", "withdraw_land"):

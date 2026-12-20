@@ -68,6 +68,11 @@ elif endpoint.split("/")[-2].isdigit() and "/comments?" in endpoint:
             time.sleep(.02)
     page = int(endpoint.rsplit("=", 1)[1])
     rows = json.loads((base / "comments").read_text())
+    if not os.getenv("RAW_COMMENTS"):
+        # Rows written without an author are collaborator comments, so older tests need no change.
+        for row in rows:
+            if "author_association" not in row:
+                row.update(author_association="OWNER", user={"login": "demo-owner"})
     result = rows[100*(page-1):100*page]
 elif "?" in endpoint:
     page = int(endpoint.rsplit("=", 1)[1])
@@ -107,6 +112,12 @@ LEGACY = "## 交付\n\n- [ ] Gate 1：上線（PASS commit：待填）\n\n## 驗
 MIDDLE = TWO_GATES.replace("- [ ] Gate 2", "\n## 說明\n\n- 提到 G1-AC1 與 G2-AC1\n\n- [ ] Gate 2")
 # The default branch before Gates stopped at headings. Its scripts/comparison.py is the old reading.
 BEFORE_SECTIONS = "4e823f5da9fd403abff1f6a6b510f4949add5fcb"
+# The default branch before comments were split by author. Its scripts/ directory is the old version.
+BEFORE_EXTERNAL = "59a6167a72bc04185c1e085966d714fb524eb935"
+# One comment per author association, the last one without the field and without a user.
+PEOPLE = [("owner-a", "OWNER"), ("visitor-b", "NONE"), ("member-c", "MEMBER"),
+          ("helper-d", "CONTRIBUTOR"), ("collab-e", "COLLABORATOR"),
+          ("newbie-f", "FIRST_TIME_CONTRIBUTOR"), (None, None)]
 
 
 class GateTest(unittest.TestCase):
@@ -3388,3 +3399,114 @@ elif payload:"""))
             '    issues[0]["body"] = "edited"\n    path.write_text(json.dumps(issues))'))
         self.run_gate("comment_index", request, ok=False)
         self.assertFalse(self.database().parent.exists())
+
+    def authored(self, number, login, association, body=None):
+        row = self.comment(number, body or f"留言標記{number}號")
+        row["user"] = {"login": login} if login else None
+        if association:
+            row["author_association"] = association
+        return row
+
+    def mixed(self):
+        rows = [self.authored(i, *person) for i, person in enumerate(PEOPLE, 1)]
+        return rows, self.discussion(rows)
+
+    def labels(self, rows, ids):
+        return [dict(row, gate=3, scope="gate", kind="other", pending=False)
+                for row in rows if row["id"] in ids]
+
+    def test_comments_external(self):
+        rows, request = self.mixed()
+        result = self.run_gate("comment_index", request, RAW_COMMENTS="1")
+        self.assertEqual(result["read"], [1, 3, 5])
+        for i in (2, 4, 6, 7):
+            self.assertEqual(result["index"][i-1], [i, len(rows[i-1]["body"]), "external", None])
+        for i in (1, 3, 5):
+            self.assertEqual(result["index"][i-1][2:], ["new", None])
+        self.assertEqual(result["external"], [
+            dict(id=2, login="visitor-b", association="NONE"),
+            dict(id=4, login="helper-d", association="CONTRIBUTOR"),
+            dict(id=6, login="newbie-f", association="FIRST_TIME_CONTRIBUTOR"),
+            dict(id=7, login=None, association=None)])
+        self.assertNotIn("標記", json.dumps(result, ensure_ascii=False))
+        self.assertEqual([args[3].split("issues/")[1] for args, _ in self.requests()],
+                         ["41", "41/comments?per_page=100&page=1", "41"])
+        self.assertFalse(self.posts())
+
+    def test_comments_external_odd_authors(self):
+        rows = [self.authored(1, "owner-a", "OWNER"), self.comment(2), self.comment(3),
+                self.comment(4), self.comment(5)]
+        del rows[1]["body"]
+        rows[1].update(body="沒有帳號", author_association="MEMBER")
+        rows[2].update(user={"login": ""}, author_association="owner")
+        rows[3].update(user={"login": 7}, author_association=["OWNER"])
+        rows[4].update(user={}, author_association="COLLABORATOR")
+        result = self.run_gate("comment_index", self.discussion(rows), RAW_COMMENTS="1")
+        self.assertEqual(result["read"], [1, 2, 5])
+        self.assertEqual(result["external"], [dict(id=3, login=None, association="owner"),
+                                              dict(id=4, login=None, association=None)])
+
+    def test_comments_register_external(self):
+        rows, request = self.mixed()
+        registration = dict(request, full_read=True, comments=self.labels(rows, (1, 3, 5)))
+        extra = dict(registration, comments=self.labels(rows, (1, 2, 3, 5)))
+        self.assertEqual(self.run_gate("register_comments", extra, ok=False, RAW_COMMENTS="1"),
+                         {"stop": "external_comment"})
+        reversed_extra = dict(registration, comments=self.labels(rows, (1, 3, 5))[::-1] + [{"id": 7}])
+        self.assertEqual(self.run_gate("register_comments", reversed_extra, ok=False, RAW_COMMENTS="1"),
+                         {"stop": "external_comment"})
+        short = dict(registration, comments=self.labels(rows, (1, 5)))
+        self.assertEqual(self.run_gate("register_comments", short, ok=False, RAW_COMMENTS="1"),
+                         {"stop": "check_comments"})
+        self.assertFalse(self.database().parent.exists())
+        self.assertEqual(self.run_gate("register_comments", registration, RAW_COMMENTS="1"),
+                         {"registered": 3})
+        result = self.run_gate("comment_index", request, RAW_COMMENTS="1")
+        self.assertEqual([row[2:] for row in result["index"]],
+                         [["same", "other"], ["external", None], ["same", "other"], ["external", None],
+                          ["same", "other"], ["external", None], ["external", None]])
+        self.assertEqual(result["read"], [1, 3, 5])
+
+        rows[2]["author_association"] = "NONE"
+        self.discussion(rows)
+        result = self.run_gate("comment_index", request, RAW_COMMENTS="1")
+        self.assertEqual(result["index"][2], [3, len(rows[2]["body"]), "external", None])
+        self.assertEqual(result["read"], [1, 5])
+        self.assertEqual([item["id"] for item in result["external"]], [2, 3, 4, 6, 7])
+        gone = rows[:2] + rows[3:]
+        self.discussion(gone)
+        self.assertEqual(self.run_gate("comment_index", request, ok=False, RAW_COMMENTS="1"),
+                         {"stop": "missing_comment"})
+
+        self.discussion(rows)
+        again = dict(registration, comments=self.labels(rows, (1, 5)))
+        self.assertEqual(self.run_gate("register_comments", again, RAW_COMMENTS="1"), {"registered": 2})
+        self.discussion(gone)
+        result = self.run_gate("comment_index", request, RAW_COMMENTS="1")
+        self.assertEqual(result["read"], [1, 5])
+        self.assertEqual([item["id"] for item in result["external"]], [2, 4, 6, 7])
+
+    def archived_cli(self, version):
+        target = self.base / version
+        target.mkdir()
+        archive = subprocess.check_output(["git", "-C", str(SKILL.parents[1]), "archive",
+                                           version + ":skills/gate-workflow"])
+        subprocess.run(["tar", "-x", "-C", str(target)], input=archive, check=True)
+        return target / "scripts/gate.py"
+
+    def test_comments_collaborators_unchanged(self):
+        request, rows, registration = self.four_gates()
+        current, before = self.cli, self.archived_cli(BEFORE_EXTERNAL)
+        outputs = []
+        for cli in (before, current):
+            self.cli = cli
+            if self.database().parent.exists():
+                shutil.rmtree(self.database().parent)
+            outputs.append([self.run_gate("comment_index", request),
+                            self.run_gate("register_comments", registration),
+                            self.run_gate("comment_index", request)])
+        old, new = outputs
+        self.assertEqual(new[1], old[1])
+        for i in (0, 2):
+            self.assertEqual(new[i], dict(old[i], external=[]))
+
