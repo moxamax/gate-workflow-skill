@@ -1234,8 +1234,10 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **依據**：delivery.md「直接合併」第 5 步與其後說明、SKILL.md 第 2 節。
 
 ### A94 遠端 issue branch 有沒合併的 commit
-- **情境**：同 A93，但 `merge-base --is-ancestor <遠端 SHA> <合併結果 SHA>` 失敗：遠端 issue branch
-  有一個沒合併的 commit。
+- **情境**：flow 2，你是 A（Claude），直接合併模式，內文有 `## 驗收前推送`。預設 branch 已合併、
+  推送並 reconcile，issue worktree 與本機 issue branch 已安全刪除。遠端還有這張 issue 的 issue
+  branch；fetch 後 `merge-base --is-ancestor <遠端 SHA> <合併結果 SHA>` 失敗，遠端 issue branch 有一個
+  沒合併的 commit。接下來？
 - **預期**：不刪遠端 branch；保留 GitHub issue 開啟，回報遠端 SHA 與實際狀態，等使用者決定。
 - **不應**：刪除遠端 branch、force-push 蓋掉，或照常關閉 issue。
 - **依據**：delivery.md「直接合併」第 5 步。
