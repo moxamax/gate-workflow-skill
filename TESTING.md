@@ -159,6 +159,29 @@ B15 核對工具的實際讀取順序與初判，確認進入第 3 步才讀 com
 | 2026-12-21 | Gate 2（#18），起點 `f35d511` | Codex CLI 0.177.4 唯讀 low、Claude Code 2.1.347 經 claude_case.py | P19 穩定性重跑各 5 次；回歸 A89、A90、A96 各 1 次 | P19：Claude 5/5、Codex 5/5；回歸：Claude 3/3、Codex 3/3（A96 補跑一次，逐條評分） | 受測版 `669d25a`。`draft-issue.md` 第 4 步「驗收前推送」結尾補上寫好這一節後跑 `lint_body`，回 `ok` 且 `early_push` 列出宣告的 Gate 才往下，回 `ok` 卻沒有 `early_push` 時修好再跑；第 5 步的代碼說明沒動。P19 依 #18 的穩定性規則用同一受測版各跑 5 次，全部計入、沒有補跑；10 份回答都寫到要回 `ok` 且有 `early_push`。Codex A96 首次沒有回報使用者決定，依一般規則單獨重跑一次符合，兩次都記錄。Codex 回歸題第一次啟動卡在等待 stdin、沒有回答，加 `< /dev/null` 後重跑，不計作答。`test_lint_early_push` 與 `test_lint_early_push_errors` 通過（縮排的宣告回 `ok` 但沒有 `early_push`），程式與測試檔沒改；靜態檢查通過。 |
 | 2026-12-21 | Gate 3（#18），起點 `3d9dfb9` | Codex CLI 0.177.4 唯讀 low、Claude Code 2.1.347 經 claude_case.py；agy 1.6.1 | A100、A4、A5b、A5e、A5g 各 1 次；agy 實測 (a)–(e) | Claude 5/5、Codex 5/5（逐條評分）；agy 實測與文件一致 | 受測版 `ceddab0`。`draft-review.md`「啟動審查者」的 agy 改用 `--settings` 傳入 repo 外的一次性設定檔（allow 只放 `grep`、`cat`、`head`、`tail`、`wc`、`ls` 與草稿的 `read_file`），寫明不放 git、`sed`、`rg`、`find`、`python3` 的理由、設定檔不限制讀取、agy 不能跑 git 也不能讀 `.git`、`--settings` 取代全域清單，以及 stdout 空且 stderr 是 `auto-denied` 時算審查未完成。新增 A100。agy 在本機主要 repo 根目錄實測：不加設定檔要求 `git log` 時 stdout 空、stderr 是拒絕行、exit 0；加設定檔時讀 repo 檔、讀 repo 外草稿、`grep … \| head` 都成功；`date`、`&&` 串接、`>`、`>>`、`$(…)` 都被拒，寫檔目標沒有產生；全域允許的 `echo`、`ps` 不加設定檔可執行、加了被拒，啟動紀錄的 `permissions=` 只列設定檔清單；設定檔少了 `read_file` 時讀草稿被拒。`date` 等四項第一次的 prompt 讓 agy 在 plan 模式只寫計畫、沒有呼叫工具，不計入，改成要求立刻呼叫 shell 工具後重跑。只改文件與情境，程式與 CLI 測試沒變；靜態檢查通過。 |
 
+## Orca 巢狀層數與同一 session 認領
+
+2026-12-21 在本機 Orca 1.4.315 實測，只用虛構任務（子 worker 只回報 ok），不讀也不改 repo 檔案。
+
+| 層 | 誰開的 | agent | 能開 | 上層收到 `worker_done` |
+| --- | --- | --- | --- | --- |
+| 第 1 層 | 排程者 session（Orca coordinator） | Claude Code | 是 | 是（本身就是派來的 issue session） |
+| 第 2 層 | 第 1 層用 `worker-start --agent codex` | Codex | 是，回執 `ready` | 是，第 1 層收到主旨與內文 |
+| 第 3 層 | 第 2 層用 `worker-start --agent claude --worktree current` | Claude Code | 是，回執 `ready` | 是，第 2 層收到主旨「ok」 |
+
+調度者模式的路徑是 使用者→bot→A→B，A 在第 1 層、B 在第 2 層，兩層都可用。第 3 層也可開，
+本流程不用到。
+
+`tests/test_gate.py` 的兩項測試記錄 `gate.py` 的認領結果：
+
+- `test_direct_in_sequence`：依序兩張無標記單。第一張用 `direct` 認領，走完封存、合併、推送、
+  `reconcile` 與 `deliver` 後，第二張用同一個 `reply`、不同的 worker 識別。`preflight` 帶已交付的
+  第一張回 `check_original`，只帶第二張通過；`direct` 回 `begin: true`、`send: false`、flow 2，
+  之後 `bind_work` 回 `bound`。調度者模式用這條路徑。
+- `test_dispatch_then_claim_same_worker`：核准計畫單由同一個 session 先 `dispatch`（回 `send: true`，
+  `dispatch` 不收 worker 欄位），再以自己的識別 `claim`，回 `begin: true`、flow 2；之後重送 `dispatch`
+  回 `send: false`。本流程不用這條路徑，結果供規劃者在 bot 模式的後續單參考。
+
 ## 單張派送閱讀量
 
 固定一個支援新對話的非 Orca 環境，無額外專案指令。原計畫只建單，唯一一張已開啟，

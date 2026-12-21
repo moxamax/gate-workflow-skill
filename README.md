@@ -143,6 +143,12 @@ npx skills list --global
 
 開始指令不論單張或多張，都由目前對話排程，每張交給一個新對話開發，前後 issue 的脈絡不會混在一起。續作沿用已記錄的 B。若原開發者仍在執行，會回報原工作位置，避免重複派工。建單逾時會先查原單，結果不明時不自動重送。
 
+### 用 bot 調度
+
+在 Orca 也可以每個專案開一個 bot 當調度者，你只跟 bot 說話，bot 不讀 repo。你說「開始 issue 22，B 用 Codex」，bot 只開一個 worker，它自己認領、當開發者（A）、再開 B，做到收尾後自己登記交付。路徑是 你→bot→A→B，你的原話只被轉一次。
+
+bot 開 worker 時照抄 [排程規則](skills/gate-workflow/references/queue.md)「上層是調度者時」的派送句，填入四個欄位：repo 主要 worktree 的絕對路徑、B、你的原話全文、該則 Orca 訊息 id。worker 回報時依序寫 `repo`、`issue`、`結果`、`停止原因`、`最終受驗 SHA`、`合併 SHA`、`deliver`、`next`、`人工確認`、`結案留言`。一次開始多張時依序做，bot 依 `next` 開下一張。
+
 ## 驗收與交付規則
 
 - **誰來審。** 由你指定 B。自動派工會核對 A、B 的 agent 類型與模型家族，兩者都必須不同。只換同一工具的模型或對話不符合獨立驗收要求。一張草稿有兩個以上 Gate 時，預設也要指定與草擬者不同類型的 agent [審查草稿](skills/gate-workflow/references/draft-issue.md)。本例每張只有一個 Gate，略過草審，仍保留獨立驗收。

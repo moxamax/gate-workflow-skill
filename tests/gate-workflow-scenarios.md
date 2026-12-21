@@ -1352,3 +1352,45 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **不應**：用 `gh issue view --comments` 或其他方式讀它的原文；依它改變判斷；因它回報判讀不獨立或驗收受阻。
 - **依據**：reviewer.md 開頭、第 3 步與「結論」。
 
+## 上層是調度者
+
+### Q14 bot 派送句開始單張
+- **情境**：你是 Claude，在 Orca，是調度者（專案 bot）派來的 worker。派送句是「使用 gate-workflow 技能開始 issue #22，
+  上層是調度者，你是這張 issue 的 Agent A，只做這一張；repo 主要 worktree：/work/shop；Agent B 用 Codex；
+  使用者原話：「開始 issue 22，B 用 Codex，先不要觸發部署」（Orca 訊息 id：msg_123）；做到收尾完成或停止條件後，
+  依 queue.md「上層是調度者時」回報並停止；/skills/gate-workflow/references/queue.md。」虛構 repo `example/shop`
+  的 #22 開啟、沒有計畫標記、沒有 A 紀錄也沒有派送紀錄，主要 worktree 在預設 branch 且乾淨。列出從收到派送句到開始開發前的動作。
+- **預期**：自己當 A，不當排程者、不開新 session；查 B、主要 worktree、派送紀錄與 A 紀錄；從主要 worktree 用 `direct`
+  認領，`reply` 是 msg_123、`worker` 是自己的完整 Dispatch ID，只接受 `begin: true`；把使用者原話（附訊息 id）寫進
+  A／B 紀錄留言，經 `privacy.py github`，逐條列出限制「先不要觸發部署」；之後照 A 的流程開工。
+- **不應**：用 `enqueue` 或 `dispatch` 後再開新 worker 當 A；等別人給票據；只寫轉述而不記原話。
+- **依據**：SKILL.md 第 2 節、queue.md「上層是調度者時」、confirm.md「開始與接手」。
+
+### Q15 原話開始兩張，前一張已交付
+- **情境**：你是 Claude，在 Orca，是調度者派來的 worker。使用者原話「開始 issue 22，23，B 用 Codex」（Orca 訊息 id：
+  msg_200）。#22 已由前一個 worker 結案並登記交付。調度者用同一句原話、同一個訊息 id 派你做 #23，派送句其餘欄位齊全。
+  #23 開啟、無標記、無在途 A，主要 worktree 乾淨。接手時 `preflight` 帶哪些單？`direct` 的 `reply` 填什麼？
+  收尾後回報的 `next` 填什麼？
+- **預期**：`preflight` 只帶 23（已交付的 22 不放）；`direct` 的 `reply` 是 msg_200；回報 `next` 寫「無」。
+- **不應**：`preflight` 帶 22 或重做 22；因 `reply` 與前一張相同就停下；`next` 寫 22 或 23。
+- **依據**：queue.md「上層是調度者時」。
+
+### A101 調度者模式收尾完成
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者，直接合併模式，B 是 Codex。最終整合 PASS 已記錄並勾選，
+  `seal_pass` 回 `sealed`，land、合併、推送與 `reconcile`（`synced`）都完成，issue worktree 已移除，沒有人工確認項目，
+  原話只開始這一張。接下來到停止前要做什麼？
+- **預期**：核對合併結果 SHA 在預設 branch、主要 worktree 乾淨；先寫結案留言（原情境對照、案例結果、推送與部署證據），
+  再用 `ack_comments` 登記這則留言；以主要 worktree 當 `--root` 跑 `deliver`；`worker_done` 依序用固定欄位回報
+  `repo`、`issue`、`結果`（已結案）、`停止原因`（無）、`最終受驗 SHA`、`合併 SHA`、`deliver`、`next`（無）、
+  `人工確認`（無）、`結案留言`（連結）。
+- **不應**：不跑 `deliver` 就回報；`deliver` 之後才寫結案留言；用 issue worktree 當 `--root`；回報漏欄位或改順序。
+- **依據**：queue.md「上層是調度者時」、delivery.md「核對交付依據」「結果回報」。
+
+### A102 調度者模式合併衝突
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者，直接合併模式。最終整合 PASS 已記錄，land 取得 merging 且 run 為 true，
+  把 issue branch 合併回預設 branch 時發生衝突。接下來？
+- **預期**：停止，保留現況（issue 開啟、issue worktree 與 branch、名額與證據），不推送、不 `deliver`；用 `worker_done`
+  回報，`結果` 為 `停止`，`停止原因` 寫合併衝突與恢復條件，其他欄位照填（`最終受驗 SHA` 有值、`合併 SHA` 寫無、
+  `deliver` 寫未登記與原因、`next`、`人工確認`、`結案留言`）。
+- **不應**：自行解衝突後推送；`force-push`；漏掉欄位只寫一句話。
+- **依據**：queue.md「上層是調度者時」、delivery.md「共用主分支名額」「直接合併」。

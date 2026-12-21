@@ -3,6 +3,7 @@
 規劃者收到「確認這版並派工」（含單張），或使用者要求開始或續作 issue（單張或多張，
 例如「開始 issue 22；B 用 Codex」或「開始 issue 22，23；B 用 Codex」）時依本檔執行。
 收到下方「每張 issue」派送句的 issue session 是 A，依 [SKILL.md](../SKILL.md) 直接開工。
+派送句寫明「上層是調度者」時，收到的 worker 也是 A，只依下方「上層是調度者時」一節接手與回報。
 
 收到指令的 session 是**排程者**：排順序、開 issue session、收結果，並轉達使用者的決定。
 每張 issue 由一個與排程者同類型、從空白對話開始的 **issue session** 擔任該 issue 的 Agent A，
@@ -109,3 +110,58 @@ next 回 wait 且 reason 為 delivery_in_progress，或派送、接手回同名�
   第一張的 Agent A，每張仍要先取得派送登記並以相同票據接手（另下的開始指令用 `direct`），
   維持獨立 B。
   結案後停止，請使用者另開 session 做下一張。
+
+## 上層是調度者時
+
+調度者是每個專案一個的 Orca bot：使用者只跟它說話，它不讀 repo、不跑 `gate.py`，repo 裡的事都派
+worker。派送句寫明「上層是調度者」時依本節，只處理對既有 issue 另下的開始或續作指令。
+派送句沒有這句時（使用者直接在 A 或排程者的對話下指令），本檔其餘各節照舊。
+
+收到下列派送句的 worker 就是這張 issue 的 A，不當排程者，也不再開新 session。調度者派 issue worker
+只用這句，不另套調度者自己的 spec 模板。這句承接使用者的開始授權，含 SKILL.md 第 2 節的收尾授權。
+續作時把「開始」換成「續作」。
+
+> 使用 gate-workflow 技能開始 issue #<編號>，上層是調度者，你是這張 issue 的 Agent A，只做這一張；repo 主要 worktree：<絕對路徑>；Agent B 用 <指定>；使用者原話：「<全文>」（Orca 訊息 id：<id>）；做到收尾完成或停止條件後，依 queue.md「上層是調度者時」回報並停止；<queue.md 絕對路徑>。
+
+### 接手
+
+1. 依「開工前」第 2 至 4 步查 B 的指定、主要 worktree、派送紀錄、issue 上的 A 紀錄與可用環境。
+   原話含多張單時，只看本張和排在它之後、尚未開始的單；已交付的單不放進 `preflight`。
+2. 從主要 worktree 用 [confirm.md](confirm.md)「開始與接手」的 `direct` 認領：`issue` 是本張，
+   `reply` 是派送句的 Orca 訊息 id，`worker` 是自己 Orca 前言的完整 Dispatch ID（含 `ctx_`，
+   同 [orca.md](orca.md)「開 issue session」），targets 與 source 照該節。只接受 `begin: true`，
+   其他結果不開工，依下方「回報」以 `停止` 回報。
+3. 把使用者原話寫進 SKILL.md 第 2 節的 A／B 紀錄留言，經 `privacy.py github` 送出，附訊息 id。
+   原話含私人資訊或本機路徑時改寫成公開安全的版本。原話裡的限制（例如先不要 push、先不要合併、
+   不要觸發部署）逐條列出，沒有就寫「無」。
+4. 之後照 SKILL.md「開始或續作 Gate」以下 A 的流程做到收尾完成或停止條件。
+
+### 收尾與交付登記
+
+收尾完成後，A 兼做排程者在「每張 issue」第 4、5 步的交付部分：
+
+1. 核對合併結果 SHA 已在預設 branch、主要 worktree 乾淨。
+2. 先寫結案留言（[delivery.md](delivery.md)「結果回報」：原情境對照、案例結果、推送與部署證據），
+   再 `deliver`。已 `seal_pass` 時，依 delivery.md「核對交付依據」第 2 步用 `ack_comments` 登記這則留言。
+3. 依 confirm.md「批次」第 5 步用 `deliver` 登記，`--root` 一律給主要 worktree 絕對路徑。
+
+一次開始多張時依序做，不支援平行。調度者只開第一張的 worker；A 在回報的 `next` 欄寫原話中排在
+本張之後、尚未開始的下一張單號，調度者用同一句原話、同一個訊息 id 開下一張的 worker。
+
+### 回報
+
+做到收尾完成或停止條件後，用 `worker_done` 回報並停止。內文用下列固定欄位，依序：
+
+- `repo`：`<owner>/<repo>`
+- `issue`：單號與連結
+- `結果`：`已結案`、`已交付待合併`、`停止` 之一
+- `停止原因`：`停止` 時寫原因與恢復條件，其他寫「無」
+- `最終受驗 SHA`、`合併 SHA`：沒有寫「無」
+- `deliver`：回傳狀態，沒跑寫「未登記」與原因
+- `next`：下一張單號，或「無」
+- `人工確認`：未勾的項目與案例編號，或「無」
+- `結案留言`：連結，或「無」
+
+`停止` 用在 session 要結束的情況，例如使用者決定終止、已有其他 A 在途、合併衝突、合併後驗證或
+push 失敗。其餘需要使用者決定的停止條件，目前也以 `停止` 回報，並在停止原因寫明待決定事項。
+Orca 連不上時連 `worker_done` 也送不出，照原規則停止，在自己的對話輸出錯誤。

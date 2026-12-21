@@ -2200,6 +2200,36 @@ elif payload:"""))
         self.run_gate("ack_comments", ack)
         self.assertEqual(self.run_gate("deliver", done)["state"], "delivered")
 
+    def test_direct_in_sequence(self):
+        # A dispatcher starts unmarked issues one by one, each worker claiming its own with direct.
+        self.start_delivery()
+        self.interrupted_push()
+        self.run_gate("reconcile", self.a, root=self.one)
+        self.update_first(state="closed")
+        head = self.a["review"]["head"]
+        done = dict(ticket=self.ticket, worker="41", result="closed", source="done", head=head, merge=head)
+        self.assertEqual(self.run_gate("deliver", done)["state"], "delivered")
+        issues = json.loads(self.remote.read_text())
+        self.remote.write_text(json.dumps(issues + [dict(number=42, title="next", body="test", state="open")]))
+        self.assertEqual(self.run_gate("preflight", dict(issues=[41, 42]), ok=False)["stop"], "check_original")
+        self.assertEqual(self.run_gate("preflight", dict(issues=[42]))["checked"], [42])
+        second = self.run_gate("direct", dict(targets=self.targets, issue=42, reply="go",
+                                              source="checked", worker="42"))
+        self.assertEqual((second["begin"], second["send"], second["flow"]), (True, False, 2))
+        topic = self.topic("second", {"second": "change"})
+        bound = self.run_gate("bind_work", dict(ticket=second["ticket"], role="A"), root=topic)
+        self.assertEqual(bound, dict(state="bound"))
+
+    def test_dispatch_then_claim_same_worker(self):
+        # Recorded in TESTING.md for a later planner issue: one session dispatches and then claims.
+        data = self.prepared()
+        sent = self.run_gate("dispatch", data)
+        self.assertTrue(sent["send"])
+        claim = dict(ticket=sent["ticket"], worker="same", source="self", targets=self.targets)
+        claimed = self.run_gate("claim", claim)
+        self.assertEqual((claimed["begin"], claimed["send"], claimed["flow"]), (True, False, 2))
+        self.assertFalse(self.run_gate("dispatch", data)["send"])
+
     def push_fixture(self):
         current, self.cli = self.cli, self.previous_cli()
         self.start_main()

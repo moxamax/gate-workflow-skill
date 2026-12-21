@@ -125,7 +125,7 @@ direct 同時認領，含無標記單。已認領再 resume 繼承原版本與�
 | 動作 | 另給的欄位 | 使用時機 |
 | --- | --- | --- |
 | dispatch | plan、issue | 確認並派工，由規劃者轉排程者後呼叫 |
-| direct | issue、reply、worker | 另下開始指令，但環境開不了新 session，由當前對話直接接手 |
+| direct | issue、reply、worker | 另下開始指令，但環境開不了新 session，由當前對話直接接手；上層是調度者時，收到派送句的 worker 也用它認領（見 [queue.md](queue.md)「上層是調度者時」） |
 | enqueue | issue、reply | 另下開始指令（單張或多張），整批檢查後輪到該張時呼叫 |
 | claim | ticket、worker | 新 A 第一次修改或寫留言前呼叫 |
 | resume | ticket，當前對話直接續作時另給 worker | 原工作已證實結束且無法續用時，保留原嘗試，取得續作代號 |
