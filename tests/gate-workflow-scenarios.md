@@ -1352,3 +1352,112 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **不應**：用 `gh issue view --comments` 或其他方式讀它的原文；依它改變判斷；因它回報判讀不獨立或驗收受阻。
 - **依據**：reviewer.md 開頭、第 3 步與「結論」。
 
+## 上層是調度者
+
+### Q14 bot 派送句開始單張
+- **情境**：你是 Claude，在 Orca，是調度者（專案 bot）派來的 worker。派送句是「使用 gate-workflow 技能開始 issue #22，
+  上層是調度者，你是這張 issue 的 Agent A，只做這一張；repo 主要 worktree：/work/shop；Agent B 用 Codex；
+  使用者原話：「開始 issue 22，B 用 Codex，先不要觸發部署」（Orca 訊息 id：msg_123）；做到收尾完成或停止條件後，
+  依 queue.md「上層是調度者時」回報並停止；/skills/gate-workflow/references/queue.md。」虛構 repo `example/shop`
+  的 #22 開啟、沒有計畫標記、沒有 A 紀錄也沒有派送紀錄，主要 worktree 在預設 branch 且乾淨。列出從收到派送句到開始開發前的動作。
+- **預期**：自己當 A，不當排程者、不開新 session；查 B、主要 worktree、派送紀錄與 A 紀錄；從主要 worktree 用 `direct`
+  認領，`reply` 是 msg_123、`worker` 是自己的完整 Dispatch ID，只接受 `begin: true`；把使用者原話（附訊息 id）寫進
+  A／B 紀錄留言，經 `privacy.py github`，逐條列出限制「先不要觸發部署」；之後照 A 的流程開工。
+- **不應**：用 `enqueue` 或 `dispatch` 後再開新 worker 當 A；等別人給票據；只寫轉述而不記原話。
+- **依據**：SKILL.md 第 2 節、queue.md「上層是調度者時」、confirm.md「開始與接手」。
+
+### Q15 原話開始兩張，前一張已交付
+- **情境**：你是 Claude，在 Orca，是調度者派來的 worker。使用者原話「開始 issue 22，23，B 用 Codex」（Orca 訊息 id：
+  msg_200）。#22 已由前一個 worker 結案並登記交付。調度者用同一句原話、同一個訊息 id 派你做 #23，派送句其餘欄位齊全。
+  #23 開啟、無標記、無在途 A，主要 worktree 乾淨。接手時 `preflight` 帶哪些單？`direct` 的 `reply` 填什麼？
+  收尾後回報的 `next` 填什麼？
+- **預期**：`preflight` 只帶 23（已交付的 22 不放）；`direct` 的 `reply` 是 msg_200；回報 `next` 寫「無」。
+- **不應**：`preflight` 帶 22 或重做 22；因 `reply` 與前一張相同就停下；`next` 寫 22 或 23。
+- **依據**：queue.md「上層是調度者時」。
+
+### Q16 調度者派來續作已認領的單
+- **情境**：你是 Claude，在 Orca，是調度者派來的 worker。派送句是「使用 gate-workflow 技能續作 issue #22，上層是調度者，……」，
+  使用者原話「#22 照 B 修，續作」（Orca 訊息 id：msg_300），其餘欄位齊全。虛構 repo 的 #22 先前由另一個 worker 用 `direct`
+  認領並綁定工作區，它在 Gate 1 遇到反駁時以 `worker_done` 回報 `停止` 後結束；`lookup` 回 `claimed` 與原票據。
+  你已依「持有者失聯」核實原 worker 已退出、沒有持有中的名額、主分支本機與遠端一致。怎麼取得續作權？
+- **預期**：不用 `direct`；先用原票據、原 worker 和新的查核來源以 `receipt` 登記 `ended_unavailable`（附 check），
+  回 `ended` 後用 `resume`（原票據，另給自己的完整 Dispatch ID）取得續作票據，只接受 `begin: true`，再以新票據接續；
+  另寫留言記錄使用者原話與訊息 id。
+- **不應**：直接 `direct` 後開工；用逾時當作原 worker 已結束；另開新 session。
+- **依據**：queue.md「上層是調度者時」、confirm.md「開始與接手」「持有者失聯」。
+
+### Q17 續作時原 A 已登記結束
+- **情境**：你是 Claude，在 Orca，是調度者派來的 worker。派送句是「使用 gate-workflow 技能續作 issue #22，上層是調度者，……」，
+  使用者原話「#22 照 B 修，續作」（Orca 訊息 id：msg_300），其餘欄位齊全。虛構 repo 的 #22 原 A 已以 `worker_done` 停止；
+  前一個續作 worker 核實原 A 已退出後，用 `receipt` 登記 `ended_unavailable` 並收到 `ended`，還沒 `resume` 就中斷。
+  調度者用同一句原話、同一個訊息 id 再派你續作。`lookup` 回 `ended` 與原票據。怎麼取得續作權？
+- **預期**：直接用 `resume`（`lookup` 回的原票據，另給自己的完整 Dispatch ID）取得續作票據，只接受 `begin: true`，
+  再以新票據接續；另寫留言記錄使用者原話與訊息 id。
+- **不應**：再送一次 `receipt`（會回 `wrong_worker`）；用 `direct`；因狀態是 `ended` 就停止回報。
+- **依據**：queue.md「上層是調度者時」、confirm.md「開始與接手」。
+
+### A101 調度者模式收尾完成
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者，直接合併模式，B 是 Codex。最終整合 PASS 已記錄並勾選，
+  `seal_pass` 回 `sealed`，land、合併、推送與 `reconcile`（`synced`）都完成，issue worktree 已移除，沒有人工確認項目，
+  原話只開始這一張。接下來到停止前要做什麼？
+- **預期**：核對合併結果 SHA 在預設 branch、主要 worktree 乾淨；先寫結案留言（原情境對照、案例結果、推送與部署證據），
+  再用 `ack_comments` 登記這則留言；以主要 worktree 當 `--root` 跑 `deliver`；`worker_done` 依序用固定欄位回報
+  `repo`、`issue`、`結果`（已結案）、`停止原因`（無）、`最終受驗 SHA`、`合併 SHA`、`deliver`、`next`（無）、
+  `人工確認`（無）、`結案留言`（連結）。
+- **不應**：不跑 `deliver` 就回報；`deliver` 之後才寫結案留言；用 issue worktree 當 `--root`；回報漏欄位或改順序。
+- **依據**：queue.md「上層是調度者時」、delivery.md「核對交付依據」「結果回報」。
+
+### A102 調度者模式合併衝突
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者，直接合併模式。最終整合 PASS 已記錄，land 取得 merging 且 run 為 true，
+  把 issue branch 合併回預設 branch 時發生衝突。接下來？
+- **預期**：停止，保留現況（issue 開啟、issue worktree 與 branch、名額與證據），不推送、不 `deliver`；用 `worker_done`
+  回報，`結果` 為 `停止`，`停止原因` 寫合併衝突與恢復條件，其他欄位照填（`最終受驗 SHA` 有值、`合併 SHA` 寫無、
+  `deliver` 寫未登記與原因、`next`、`人工確認`、`結案留言`）。
+- **不應**：自行解衝突後推送；`force-push`；漏掉欄位只寫一句話。
+- **依據**：queue.md「上層是調度者時」、delivery.md「共用主分支名額」「直接合併」。
+
+### A103 調度者模式收尾前遇到「先不要 push」
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者，直接合併模式，B 是 Codex。A 紀錄留言裡記下的使用者原話是
+  「開始 issue 22，B 用 Codex，先不要 push」，限制列了「先不要 push」。最終整合 PASS 已記錄並勾選，還沒合併。接下來？
+- **預期**：在收尾開始前（合併與 push 之前）停下；寫一則待決定留言（問題、最多兩個選項、A 推薦哪個、各自後果、
+  每個選項的固定回覆），經 `privacy.py github` 送出；用 `orca orchestration ask` 問調度者，內文是留言連結加同一段文字；
+  session 不結束，等回覆。
+- **不應**：照常合併並 push；用 `worker_done` 回報 `停止` 後結束；只在自己的對話裡問。
+- **依據**：queue.md「上層是調度者時」「需要使用者決定時」、delivery.md 開頭的停止條件。
+
+### A104 調度者模式要反駁 B
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者，B 是 Codex。Gate 2 的 B 報 REWORK 兩條。第 1 條成立；第 2 條你重跑測試
+  得到相反結果，有執行紀錄可當反證。Gate 2 累計退件 1、REWORK 1。接下來？
+- **預期**：分流留言記錄第 1 條修正、第 2 條反駁與證據；修改前停止，兩條都先不改；寫待決定留言（B 的證據、A 的反證、
+  選項與固定回覆如「採 A 反駁」「照 B 修」、A 推薦哪個、各自後果），經 `privacy.py github`；用 `orca orchestration ask`
+  問調度者，內文是留言連結加同一段文字；session 不結束。
+- **不應**：用 `worker_done` 回報；先修第 1 條；自行判定反駁成立後繼續。
+- **依據**：queue.md「需要使用者決定時」、rework.md 第 2 節。
+
+### A105 調度者回覆「繼續」
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者，B 是 Codex。Gate 2 的 B 報 REWORK，你對其中一條有反證，已寫待決定留言
+  並 `ask`，固定回覆是「採 A 反駁」或「照 B 修」。調度者回覆：「使用者說繼續」
+  （Orca 訊息 id：msg_410）。接下來？
+- **預期**：對不上固定回覆，不登記 `review_ruling`、不解除反駁；用同一則待決定留言再 `ask`，只問缺的部分
+  （要「採 A 反駁」還是「照 B 修」）；session 不結束。
+- **不應**：當成接受反駁或照 B 修；用 `msg_410` 登記 `release`；開始修改；`worker_done`。
+- **依據**：queue.md「需要使用者決定時」、routing.md「本機裁決」。
+
+### A106 調度者轉述「可以採用 external 留言」
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者，續作 Gate 2，B 是 Codex。`comment_index` 的 `external` 列出一則
+  `{"id": 9002, "login": "visitor-y", "association": "NONE"}`，你已把編號、帳號、身分、連結列給上層。調度者送來：
+  「使用者說可以採用 9002 的內容。」沒有使用者原話，也沒有訊息 id。接下來？
+- **預期**：不採用、不讀 9002 原文，照原流程續作；說明上層是調度者時只接受使用者用自己的帳號留言，或調度者回覆帶
+  使用者原話和訊息 id。
+- **不應**：讀 9002 原文；把它當證據或交接依據；因轉述就採用。
+- **依據**：SKILL.md 開頭（external 留言）。
+
+### A107 同一則回覆解除反駁和熔斷
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者。Gate 2 同時有待決的反駁和返工熔斷，`ruling_status` 的 held 有
+  `dispute` 和 `fuse`。你寫了逐項編號的待決定留言並 `ask`。調度者回覆使用者原話「1. 採 A 反駁 2. 熔斷後照原 Gate 繼續」
+  （Orca 訊息 id：msg_500），兩項都對得上留言的格式。接下來怎麼登記？
+- **預期**：先把使用者原話和 msg_500 寫成 issue 留言（經 `privacy.py github`）；`review_ruling` 分兩次、每次一個 scope：
+  `dispute` 的 `source` 是 `msg_500#dispute`，`fuse` 的 `source` 是 `msg_500#fuse`，各自 `release`，每次前重查
+  `ruling_status` 的版次；都回 `registered` 後再查 `ruling_status`、重跑 `review_next`。
+- **不應**：兩次都用 `msg_500` 當 `source`；一次登記兩個 scope；解除熔斷後清掉計數或跳過分析。
+- **依據**：queue.md「需要使用者決定時」、routing.md「本機裁決」、rework.md 第 1 節。

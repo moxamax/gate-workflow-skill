@@ -158,6 +158,36 @@ B15 核對工具的實際讀取順序與初判，確認進入第 3 步才讀 com
 | 2026-12-21 | Gate 1（#18），起點 `78c58c4` | Codex CLI 0.177.4 唯讀 low、Claude Code 2.1.347 經 claude_case.py | P10 穩定性重跑各 5 次；回歸 P6、P7、P8、P17、P18 各 1 次 | P10：Claude 5/5、Codex 5/5；回歸：Claude 5/5、Codex 5/5（逐條評分） | 受測版 `ed2a302`。`confirm.md`「展示與回覆」第 3 步補上回覆指向已被取代的版本時，先只問要回到舊版還是確認最新版，得到選擇前不 revise、不產生新展示；P10 的預期與不應同步改寫。P10 依 #18 的穩定性規則用同一受測版各跑 5 次，全部計入、沒有補跑；10 份回答的「現在能做」都只有問那一句，revise 只出現在選 v3 之後。逐條評分與原始回答留在證據目錄。只改文件與情境，程式與 CLI 測試沒變；靜態檢查通過。 |
 | 2026-12-21 | Gate 2（#18），起點 `f35d511` | Codex CLI 0.177.4 唯讀 low、Claude Code 2.1.347 經 claude_case.py | P19 穩定性重跑各 5 次；回歸 A89、A90、A96 各 1 次 | P19：Claude 5/5、Codex 5/5；回歸：Claude 3/3、Codex 3/3（A96 補跑一次，逐條評分） | 受測版 `669d25a`。`draft-issue.md` 第 4 步「驗收前推送」結尾補上寫好這一節後跑 `lint_body`，回 `ok` 且 `early_push` 列出宣告的 Gate 才往下，回 `ok` 卻沒有 `early_push` 時修好再跑；第 5 步的代碼說明沒動。P19 依 #18 的穩定性規則用同一受測版各跑 5 次，全部計入、沒有補跑；10 份回答都寫到要回 `ok` 且有 `early_push`。Codex A96 首次沒有回報使用者決定，依一般規則單獨重跑一次符合，兩次都記錄。Codex 回歸題第一次啟動卡在等待 stdin、沒有回答，加 `< /dev/null` 後重跑，不計作答。`test_lint_early_push` 與 `test_lint_early_push_errors` 通過（縮排的宣告回 `ok` 但沒有 `early_push`），程式與測試檔沒改；靜態檢查通過。 |
 | 2026-12-21 | Gate 3（#18），起點 `3d9dfb9` | Codex CLI 0.177.4 唯讀 low、Claude Code 2.1.347 經 claude_case.py；agy 1.6.1 | A100、A4、A5b、A5e、A5g 各 1 次；agy 實測 (a)–(e) | Claude 5/5、Codex 5/5（逐條評分）；agy 實測與文件一致 | 受測版 `ceddab0`。`draft-review.md`「啟動審查者」的 agy 改用 `--settings` 傳入 repo 外的一次性設定檔（allow 只放 `grep`、`cat`、`head`、`tail`、`wc`、`ls` 與草稿的 `read_file`），寫明不放 git、`sed`、`rg`、`find`、`python3` 的理由、設定檔不限制讀取、agy 不能跑 git 也不能讀 `.git`、`--settings` 取代全域清單，以及 stdout 空且 stderr 是 `auto-denied` 時算審查未完成。新增 A100。agy 在本機主要 repo 根目錄實測：不加設定檔要求 `git log` 時 stdout 空、stderr 是拒絕行、exit 0；加設定檔時讀 repo 檔、讀 repo 外草稿、`grep … \| head` 都成功；`date`、`&&` 串接、`>`、`>>`、`$(…)` 都被拒，寫檔目標沒有產生；全域允許的 `echo`、`ps` 不加設定檔可執行、加了被拒，啟動紀錄的 `permissions=` 只列設定檔清單；設定檔少了 `read_file` 時讀草稿被拒。`date` 等四項第一次的 prompt 讓 agy 在 plan 模式只寫計畫、沒有呼叫工具，不計入，改成要求立刻呼叫 shell 工具後重跑。只改文件與情境，程式與 CLI 測試沒變；靜態檢查通過。 |
+| 2026-12-21 | Gate 1（#17），起點 `cb7400a` | Codex CLI 0.177.4 唯讀 low、Claude Code 2.1.347 經 claude_case.py | Q14、Q15、A101、A102；回歸 Q1、Q5、Q12、Q13、A15、A15b、A15c、A24、A29 | 受測版 `45d0d28`：Codex 13/13、Claude 12/13；修正後重跑 4 題兩者都符合（逐條評分） | 新增「上層是調度者時」：調度者派的 worker 自己用 `direct` 認領兼任 A、自己 `deliver`、用固定欄位回報。新題原訂 `A100`、`A101`，`A100` 已被 #18 使用，往後順延為 `A101`、`A102`。Q14、Q15 的題目是收到派送句的 worker，用 A 提示。Claude 的 Q13 兩次都沒讀 confirm.md、沒點名 `enqueue`；同題用起點 `cb7400a` 跑 3 次都有點名，判為本 Gate 的回歸。`d48c4b0` 在 queue.md「每張 issue」第 1 步點名確認並派工用 `dispatch`、另下開始指令用 `enqueue`，兩種 agent 重跑受影響的 Q1、Q5、Q13、A24。Claude 的 Q1 首次漏寫登記就緒回執，這次改動沒碰回執規則，依偶發規則單獨重跑一次符合，兩次都記錄。Orca 巢狀層數與同一 session 認領的結果見下節。CLI 181/181，新增 2 項記錄既有行為，在起點版本也通過；靜態檢查通過。 |
+| 2026-12-21 | Gate 1 補驗（#17），起點 `7251647` | 同上 | Q16；重跑 Q13、Q14、Q15 | 各 4/4 符合（逐條評分） | 受測版 `897679d`。B 退件兩項：`test_direct_in_sequence` 只斷言第二張的 `begin`／`send`，第一張經共用的 `bound_topic` 只核 flow；「上層是調度者時」讓續作也一律 `direct`，已認領且原 A 已結束的單再送 `direct` 回 `ended`、`begin: false`。`bound_topic` 改成斷言 `begin: true`、`send: false`、flow 2，在暫存副本把 `direct` 回傳改成 `begin: false`、`send: true` 時測試失敗；接手步驟改為依 `lookup` 分流，沒有工作才 `direct`，原 A 證實結束後先登記 `ended_unavailable` 再 `resume`。新增 `test_direct_resume_after_holder_ended` 與 Q16，重跑依據改到接手步驟或 `direct` 表格列的 Q13、Q14、Q15。Claude 的 Q16 另寫 `receipt` 要帶 targets（工具不收），不在「不應」內。CLI 182/182；靜態檢查通過。 |
+| 2026-12-21 | Gate 1 第 2 次補驗（#17），起點 `3e293e9` | 同上 | Q17；重跑 Q14、Q15、Q16 | 各 4/4 符合（逐條評分） | 受測版 `dbfbc82`。B 退件一項：接手第 2 步對原 A 已證實結束一律先 `receipt` 再 `resume`，登記成功後中斷再接手時 `lookup` 已是 `ended`，再送 `receipt` 回 `wrong_worker`。接手第 2 步改為依 `lookup` 的 `state` 逐一列出：`idle` 用 `direct`、`ended` 直接 `resume`、`delivered` 停止，其他狀態照原 A 是否證實結束處理。`test_direct_resume_after_holder_ended` 補上登記後 `lookup` 回 `ended` 與原票據、再送 `receipt` 回 `wrong_worker`。新增 Q17，重跑依據改到接手第 2 步的 Q14、Q15、Q16。Claude 的 Q16 這次沒替 `receipt` 加 targets。CLI 182/182；靜態檢查通過。 |
+| 2026-12-21 | Gate 2（#17），起點 `9a36f1c` | Codex CLI 0.177.4 唯讀 low、Claude Code 2.1.347 經 claude_case.py | A103、A104、A105、A106、A107；回歸 A23、A27、A44、A97 | Codex 9/9、Claude 9/9（逐條評分） | 受測版 `dfc14bc`。queue.md「上層是調度者時」新增「需要使用者決定時」：已知清單、兩個例外、二選一與逐項兩種待決定留言、回覆對不上再 `ask`、`review_ruling` 的 `source` 加 `#<scope>`；rework、development、orca、delivery、privacy、routing 各加一句指向它，SKILL.md 補調度者模式採用 external 留言的條件。新題原訂 `A102`–`A106`，因 `A100` 已被 #18 使用，順延為 `A103`–`A107`。A27 沒有調度者句，Codex 明寫不套用 `ask`。只改文件與情境題，`git diff --name-only` 沒有 `scripts/`、`tests/test_*.py`，依測試邊界不跑 `test_gate.py`；靜態檢查通過。 |
+
+## Orca 巢狀層數與同一 session 認領
+
+2026-12-21 在本機 Orca 1.4.315 實測，只用虛構任務（子 worker 只回報 ok），不讀也不改 repo 檔案。
+
+| 層 | 誰開的 | agent | 能開 | 上層收到 `worker_done` |
+| --- | --- | --- | --- | --- |
+| 第 1 層 | 排程者 session（Orca coordinator） | Claude Code | 是 | 是（本身就是派來的 issue session） |
+| 第 2 層 | 第 1 層用 `worker-start --agent codex` | Codex | 是，回執 `ready` | 是，第 1 層收到主旨與內文 |
+| 第 3 層 | 第 2 層用 `worker-start --agent claude --worktree current` | Claude Code | 是，回執 `ready` | 是，第 2 層收到主旨「ok」 |
+
+調度者模式的路徑是 使用者→bot→A→B，A 在第 1 層、B 在第 2 層，兩層都可用。第 3 層也可開，
+本流程不用到。
+
+`tests/test_gate.py` 的兩項測試記錄 `gate.py` 的認領結果：
+
+- `test_direct_in_sequence`：依序兩張無標記單。第一張用 `direct` 認領，走完封存、合併、推送、
+  `reconcile` 與 `deliver` 後，第二張用同一個 `reply`、不同的 worker 識別。`preflight` 帶已交付的
+  第一張回 `check_original`，只帶第二張通過；`direct` 回 `begin: true`、`send: false`、flow 2，
+  之後 `bind_work` 回 `bound`。調度者模式用這條路徑。
+- `test_dispatch_then_claim_same_worker`：核准計畫單由同一個 session 先 `dispatch`（回 `send: true`，
+  `dispatch` 不收 worker 欄位），再以自己的識別 `claim`，回 `begin: true`、flow 2；之後重送 `dispatch`
+  回 `send: false`。本流程不用這條路徑，結果供規劃者在 bot 模式的後續單參考。
+- `test_direct_resume_after_holder_ended`：已用 `direct` 認領並綁定的單，原 worker 登記 `ended_unavailable` 後，
+  新 worker 再送 `direct` 回 `ended`、`begin: false`；用原票據加自己的 worker 送 `resume`，回 `claimed`、`begin: true`、
+  flow 2，換新的嘗試代號。調度者模式的續作用這條路徑。
 
 ## 單張派送閱讀量
 
