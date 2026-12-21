@@ -38,13 +38,39 @@
 
    ```sh
    codex exec -s read-only -C "<repo 絕對路徑>" - < "<prompt 檔>"
-   agy --mode plan --sandbox -p "$(cat "<prompt 檔>")"       # Antigravity；-p 放最後；在 repo 根目錄執行
+   agy --mode plan --sandbox --settings "<設定檔>" -p "$(cat "<prompt 檔>")"   # Antigravity；設定檔見下文；-p 放最後；在 repo 根目錄執行
    gemini -p "$(cat "<prompt 檔>")"                          # 在 repo 根目錄執行
    claude -p --permission-mode plan "$(cat "<prompt 檔>")"   # 在 repo 根目錄執行
    ```
 
    Gemini 不加 `--approval-mode`：非互動時預設拒絕寫檔與 shell 工具；`plan` 模式在非互動
    時可能自動離開並切到 YOLO。
+
+   agy 無人值守（`-p`）時不能詢問權限：要求不在 allow 清單的 shell 指令、讀 repo 外的檔案或讀
+   `.git`，任一項都會讓整次審查失敗。用 agy 審查時照下列做：
+
+   - 草稿一律寫成 repo 外的暫存檔。送審前在 repo 外的暫存位置另寫一份一次性設定檔，用
+     `--settings` 傳入，審查結束後刪除。`read_file` 填草稿的實際絕對路徑：
+
+     ```json
+     {"permissions": {"allow": ["command(grep)", "command(cat)", "command(head)", "command(tail)", "command(wc)", "command(ls)", "read_file(<草稿絕對路徑>)"]}}
+     ```
+
+   - `permissions.allow` 只放這六個指令與草稿的 `read_file`。允許的指令可以繞過沙箱執行，所以
+     清單只能放無法靠參數寫檔或執行其他程式的指令：git（`git log`、`git show`、`git diff` 有
+     `--output=<檔>`）、`sed`（`w`）、`rg`（`--pre`）、`find`（`-exec`、`-delete`）、`python3`
+     都不放。
+   - 這份設定檔用來擋寫檔與清單外的指令，不限制讀取範圍：`cat`、`ls` 繞過沙箱時仍可讀 repo 外
+     的檔案。不要宣稱它能擋讀取。
+   - `--settings` 只在這次執行有效、不寫回，而且會取代全域的 allow 清單，不是合併。
+   - agy 審查者不能跑 git，也不能讀 `.git`。疑點需要歷史 commit 或 Git 狀態時，草擬者先把相關
+     輸出摘要附在疑點裡，或請使用者改選能唯讀執行 git 的審查者。
+   - prompt 列出允許的指令，請審查者只用這些指令和讀檔工具，不讀 `.git` 和草稿以外的 repo 外
+     檔案，不跑 git。
+   - 送審前的短 prompt 可用性檢查也帶同一份 `--settings`。
+   - agy 結束時 stdout 是空的、stderr 有 `no output produced … auto-denied` 那一行，即使 exit
+     code 是 0，也算審查未完成，依本節最後一段處理：同一審查者重派一次，仍未完成就照「無法取得」
+     處理。
 
    不論哪一種 CLI，都先用一則短 prompt 確認可用；未登入、缺少 CLI 或逾時都算無法取得。
 
