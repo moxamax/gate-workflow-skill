@@ -61,7 +61,8 @@ next 回 wait 且 reason 為 delivery_in_progress，或派送、接手回同名�
 
 ## 每張 issue
 
-1. 每張先取得本次新派送權，再開同類型的新 session。派送時完整保留單張範圍與回報要求，
+1. 每張先依 [confirm.md](confirm.md)「開始與接手」取得本次新派送權（確認並派工用 `dispatch`，
+   另下的開始指令用 `enqueue`），再開同類型的新 session。派送時完整保留單張範圍與回報要求，
    只送下列一句，代入開始或續作、單號、指定的 B、路徑和工具輸出的原票據。
 
    > 使用 gate-workflow 技能開始 issue #<編號>，Agent B 用 <指定>，你是這張 issue 的 Agent A，只做這一張；做到收尾完成或停止條件後，依 queue.md 的回報格式回報並停止；<queue.md 絕對路徑>；ticket 為 <原票據>。
