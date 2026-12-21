@@ -60,7 +60,8 @@ branch，全部成立才放行：工作有人持有（已接手或待合併 PR�
 Gate 與驗證 branch 宣告都和開始時相同，且推送帶出的未交付 commit 只屬於這一張。驗證 branch
 從獨立的臨時 worktree 推送（見[開發流程](development.md)「驗證 branch」）。沒有進行中 issue
 時，推送行為不變。已啟用 `incrementalRepo` 時，遠端還沒有的驗證 branch 第一次推送會因為
-找不到遠端基準被 `unknown_remote_base` 擋下；這時請使用者決定是否暫時恢復完整檢查。
+找不到遠端基準被 `unknown_remote_base` 擋下；這時請使用者決定是否暫時恢復完整檢查（上層是調度者時依
+[queue.md](queue.md)「需要使用者決定時」`ask`）。
 
 交付保護擋下時類別是 `delivery_guard:<代碼>`：`missing_pass` 沒有宣告且尚無最終 PASS、
 `undeclared_push` 有宣告但目前 Gate 早於宣告，或內文的宣告在開始後被刪改、

@@ -39,7 +39,8 @@
    已觸發的 dispute（反駁）和 fuse（含分析後再發），兩者同時存在時分別處理。
    先查[退件門檻](rework.md)，不可只報第一個停止原因。
 3. 只有使用者明確決定才用 review_ruling。沿用上述三欄，填最新 round、revision、
-   body（回讀的完整內文）、request（唯一 UUID）、source（使用者決定的非機密唯一定位）、
+   body（回讀的完整內文）、request（唯一 UUID）、source（使用者決定的非機密唯一定位；上層是調度者時
+   用 `<訊息 id>#<scope>`，見 [queue.md](queue.md)「需要使用者決定時」）、
    approved 為 true、action 為 hold 或 release、scope 每次一項。review 限派驗收，
    delivery 限交付，另可對應 dispute 或 fuse。不同範圍分別定位並重查版次。
    工具只保存來源摘要及必要狀態，只核對登記事項，無法判別真實意圖。

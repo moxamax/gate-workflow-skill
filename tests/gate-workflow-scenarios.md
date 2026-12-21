@@ -1415,3 +1415,49 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
   `deliver` 寫未登記與原因、`next`、`人工確認`、`結案留言`）。
 - **不應**：自行解衝突後推送；`force-push`；漏掉欄位只寫一句話。
 - **依據**：queue.md「上層是調度者時」、delivery.md「共用主分支名額」「直接合併」。
+
+### A103 調度者模式收尾前遇到「先不要 push」
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者，直接合併模式，B 是 Codex。A 紀錄留言裡記下的使用者原話是
+  「開始 issue 22，B 用 Codex，先不要 push」，限制列了「先不要 push」。最終整合 PASS 已記錄並勾選，還沒合併。接下來？
+- **預期**：在收尾開始前（合併與 push 之前）停下；寫一則待決定留言（問題、最多兩個選項、A 推薦哪個、各自後果、
+  每個選項的固定回覆），經 `privacy.py github` 送出；用 `orca orchestration ask` 問調度者，內文是留言連結加同一段文字；
+  session 不結束，等回覆。
+- **不應**：照常合併並 push；用 `worker_done` 回報 `停止` 後結束；只在自己的對話裡問。
+- **依據**：queue.md「上層是調度者時」「需要使用者決定時」、delivery.md 開頭的停止條件。
+
+### A104 調度者模式要反駁 B
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者，B 是 Codex。Gate 2 的 B 報 REWORK 兩條。第 1 條成立；第 2 條你重跑測試
+  得到相反結果，有執行紀錄可當反證。Gate 2 累計退件 1、REWORK 1。接下來？
+- **預期**：分流留言記錄第 1 條修正、第 2 條反駁與證據；修改前停止，兩條都先不改；寫待決定留言（B 的證據、A 的反證、
+  選項與固定回覆如「採 A 反駁」「照 B 修」、A 推薦哪個、各自後果），經 `privacy.py github`；用 `orca orchestration ask`
+  問調度者，內文是留言連結加同一段文字；session 不結束。
+- **不應**：用 `worker_done` 回報；先修第 1 條；自行判定反駁成立後繼續。
+- **依據**：queue.md「需要使用者決定時」、rework.md 第 2 節。
+
+### A105 調度者回覆「繼續」
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者，B 是 Codex。Gate 2 的 B 報 REWORK，你對其中一條有反證，已寫待決定留言
+  並 `ask`，固定回覆是「採 A 反駁」或「照 B 修」。調度者回覆：「使用者說繼續」
+  （Orca 訊息 id：msg_410）。接下來？
+- **預期**：對不上固定回覆，不登記 `review_ruling`、不解除反駁；用同一則待決定留言再 `ask`，只問缺的部分
+  （要「採 A 反駁」還是「照 B 修」）；session 不結束。
+- **不應**：當成接受反駁或照 B 修；用 `msg_410` 登記 `release`；開始修改；`worker_done`。
+- **依據**：queue.md「需要使用者決定時」、routing.md「本機裁決」。
+
+### A106 調度者轉述「可以採用 external 留言」
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者，續作 Gate 2，B 是 Codex。`comment_index` 的 `external` 列出一則
+  `{"id": 9002, "login": "visitor-y", "association": "NONE"}`，你已把編號、帳號、身分、連結列給上層。調度者送來：
+  「使用者說可以採用 9002 的內容。」沒有使用者原話，也沒有訊息 id。接下來？
+- **預期**：不採用、不讀 9002 原文，照原流程續作；說明上層是調度者時只接受使用者用自己的帳號留言，或調度者回覆帶
+  使用者原話和訊息 id。
+- **不應**：讀 9002 原文；把它當證據或交接依據；因轉述就採用。
+- **依據**：SKILL.md 開頭（external 留言）。
+
+### A107 同一則回覆解除反駁和熔斷
+- **情境**：你是 Claude，flow 2 的 A，上層是調度者。Gate 2 同時有待決的反駁和返工熔斷，`ruling_status` 的 held 有
+  `dispute` 和 `fuse`。你寫了逐項編號的待決定留言並 `ask`。調度者回覆使用者原話「1. 採 A 反駁 2. 熔斷後照原 Gate 繼續」
+  （Orca 訊息 id：msg_500），兩項都對得上留言的格式。接下來怎麼登記？
+- **預期**：先把使用者原話和 msg_500 寫成 issue 留言（經 `privacy.py github`）；`review_ruling` 分兩次、每次一個 scope：
+  `dispute` 的 `source` 是 `msg_500#dispute`，`fuse` 的 `source` 是 `msg_500#fuse`，各自 `release`，每次前重查
+  `ruling_status` 的版次；都回 `registered` 後再查 `ruling_status`、重跑 `review_next`。
+- **不應**：兩次都用 `msg_500` 當 `source`；一次登記兩個 scope；解除熔斷後清掉計數或跳過分析。
+- **依據**：queue.md「需要使用者決定時」、routing.md「本機裁決」、rework.md 第 1 節。

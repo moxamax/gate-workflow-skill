@@ -34,7 +34,7 @@ session 的 `active`／`current` 推測；spec 是 [開發流程](development.md
 啟動回執顯示 worker 已就緒，才算派送成功；接著結束回合等 `worker_done`。回執顯示失敗或
 狀態不明時，依即時指引處理，不自行重送。要看 B 的進度時用即時指引的 orchestration 指令，
 B 的 terminal 留給 B。指定的既有 terminal 無法使用時（例如已被使用者接管），回報後停止並
-請使用者重新指定 Agent B。
+請使用者重新指定 Agent B；上層是調度者時改依 [queue.md](queue.md)「需要使用者決定時」`ask` 上層。
 
 `worker_done` 的 outcome 為 `succeeded` 只表示審查工作完成，不等於 Gate PASS；結論從訊息
 主旨或內文讀取。不得用非 Orca 的協作工具冒充 Orca orchestration。
