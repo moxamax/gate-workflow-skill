@@ -879,6 +879,11 @@ def receive(db, root, repo, action, data):
     row = job(db, repo, link["issue"])
     require(row and ticket == progress(db, link, row)["ticket"], "wrong_attempt")
     worker = digest(text(data["worker"]))
+    if (action == "receipt" and data["state"] == "ended_unavailable"
+            and row["state"] == "ended" and row["worker"] == worker):
+        # The original worker resending an end already recorded only reports it; nothing is retired again.
+        text(data["source"])
+        return dict(progress(db, link, row), notify=[])
     check_worker(db, link, worker)
     require(row["worker"] in (None, worker) and row["state"] not in ("ended", "delivered"), "wrong_worker")
     source = digest(text(data["source"]))

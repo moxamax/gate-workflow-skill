@@ -134,7 +134,7 @@ worker。派送句寫明「上層是調度者」時依本節，只處理對既�
    依 `lookup` 回的 `state` 選一條：
    - `idle`（本機還沒有這張的工作）：用 `direct`，`issue` 是本張，`reply` 是派送句的 Orca 訊息 id。
    - `ended`（原 A 已登記結束）：直接用 `resume`（`lookup` 回的原票據，另給自己的 worker）取得續作票據，
-     再以新票據接續。不再送 `receipt`：已是 `ended` 的工作再登記會回 `wrong_worker`。
+     再以新票據接續。不用再送 `receipt`；誤送也只回 `ended`、不改帳本，照樣 `resume`。
    - `delivered`：已交付，不開工，以 `停止` 回報。
    - 其他狀態（已有工作）：原 A 仍在執行、可續用或狀態不明時不接手，以 `停止` 回報原工作位置。
      原 A 已依 confirm.md「持有者失聯」證實結束且無法續用（例如它已用 `worker_done` 停止）時，
