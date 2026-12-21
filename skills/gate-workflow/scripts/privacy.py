@@ -48,8 +48,8 @@ PATTERNS = {
     "local_path": r"(?<![a-z0-9_.])(?:/(?:users|home|private/tmp|var/folders|tmp)/|[a-z]:[\\/]users[\\/])"
                   r"(?!<|你的名字)[^/\s\\]+",
     "session": r"\b(?:structworker_|term_|ctx_|task_|orca_session_id:|dispatch:)[a-f0-9-]{8,}",
-    "credential": r"(?:gh[pousr]_|github_pat_|sk-|sk_live_|rk_live_|xox[bpars]-|glpat-|npm_|"
-                  r"akia|asia|aiza|ya29\.)[\w-]{12,}|-----begin (?:[a-z0-9 ]+ )?private key-----"
+    "credential": r"(?:gh[pousr]_|github_pat_|(?<![a-z0-9])sk-|sk_live_|rk_live_|xox[bpars]-|glpat-|npm_|"
+                  r"(?:akia|asia)(?=[a-z0-9])|aiza|ya29\.)[\w-]{12,}|-----begin (?:[a-z0-9 ]+ )?private key-----"
                   r"|https?://[^/\s@]+:[^/\s@]+@|eyj[\w-]{10,}\.[\w-]{10,}\.[\w-]+"
                   r"|(?:password|passwd|secret|api[_-]?key|access[_-]?token|authorization)"
                   r"""["']?\s*[:=]\s*["']?(?:bearer\s+)?[a-z0-9_/+=.-]{12,}""",
@@ -88,7 +88,7 @@ ROUTES = {
 }
 
 
-def github(root, repo, data, private):
+def github(root, repo, data, private, guard):
     action = data.pop("action")
     number = None
     method, route, fields = ROUTES[action]
@@ -104,22 +104,12 @@ def github(root, repo, data, private):
         if not isinstance(value, str) or not value.strip():
             raise Blocked("invalid_input")
         check(value, private)
-    if action == "issue":
-        # Approved independent drafts only: the same layout rules as gate.py lint_body.
-        from comparison import lint
-        if lint(data["body"]):
-            raise Blocked("invalid_layout")
     # No second read of a mutable message file between checking and sending.
     command = ["gh", "api", "--hostname", "github.com", "repos/" + repo + "/" + route,
                "--method", method, "--input", "-"]
-    from contextlib import nullcontext
-    from gate import guard_pr
-    guard = guard_pr(root, repo, data, number) if action in ("pr", "edit-pr") else nullcontext()
-    with guard as receipt:
+    with guard(root, repo, action, data, number):
         response = json.loads(subprocess.check_output(command, cwd=root, input=json.dumps(data).encode(),
                                                       stderr=subprocess.DEVNULL, timeout=60))
-        if receipt is not None:
-            receipt.update(response)
     return {k: response[k] for k in ("number", "id") if type(response.get(k)) is int}
 
 
@@ -198,7 +188,12 @@ def history(root, head, private, base=None):
                     filename(raw[pos:end].split(b" ", 1)[1].decode(), private)
                     pos = end + 21
             else:
-                payload(raw, private)
+                try:
+                    payload(raw, private)
+                except Blocked as error:
+                    if str(error) == "credential" and re.fullmatch(b"[0-9a-f]{40}", oid):
+                        error.object_id = oid.decode()
+                    raise
                 counts[kind.decode()+"s"] += 1
     if proc.returncode:
         raise Blocked("incomplete_history")
@@ -302,7 +297,7 @@ def audit(root, repo, private, incremental=False):
     return counts
 
 
-def remote_base(root, repo, target):
+def remote_base(root, repo, target, new_branch_base=None):
     try:
         value = git(root, "config", "--local", "--no-includes", "--get-all", "gateworkflow.incrementalRepo")
     except subprocess.CalledProcessError as error:
@@ -312,48 +307,55 @@ def remote_base(root, repo, target):
     if value.decode().splitlines() != [repo]:
         raise Blocked("wrong_repository")
     rows = git(root, "ls-remote", "--refs", "origin", target).decode().splitlines()
+    if not rows and new_branch_base:
+        return new_branch_base
     if len(rows) != 1 or not re.fullmatch(r"[0-9a-f]{40}\t"+re.escape(target), rows[0]):
         raise Blocked("unknown_remote_base")
     return rows[0].split("\t")[0]
 
 
-def push(root, repo, data, private):
+def push(root, repo, data, private, repository, guard, *, before_head=None, new_branch_base=None):
+    if set(data) != {"branch", "head"}:
+        raise Blocked("invalid_fields")
     head, branch = data["head"], data["branch"]
     check(branch, private)
     target = "refs/heads/" + branch
 
-    def verify():
-        from gate import repository
+    def verify(expected):
         remotes = git(root, "remote", "get-url", "--push", "--all", "origin").splitlines()
         if (repository(root) != repo or remotes != git(root, "remote", "get-url", "origin").splitlines()
                 or git(root, "symbolic-ref", "HEAD").decode().strip() != target
-                or git(root, "rev-parse", "HEAD").decode().strip() != head
+                or git(root, "rev-parse", "HEAD").decode().strip() != expected
                 or git(root, "status", "--porcelain")):
             raise Blocked("target_changed")
 
-    verify()
-    base = remote_base(root, repo, target)
+    verify(before_head or head)
+    base = remote_base(root, repo, target, new_branch_base)
     counts = history(root, head, private, base)
     counts.update(audit(root, repo, private, incremental=bool(base)))
     if base:
         counts["base"] = base
-        if remote_base(root, repo, target) != base:
+        if remote_base(root, repo, target, new_branch_base) != base:
             raise Blocked("target_changed")
-    verify()
-    from gate import Stop, guard_push
-    try:
-        guard_push(root, repo, data)
-    except Stop as error:
-        # Only the reason code: a merge conflict carries branch names and SHAs in a dict.
-        reason = error.args[0]["stop"] if isinstance(error.args[0], dict) else error.args[0]
-        raise Blocked("delivery_guard:" + reason)
+    verify(before_head or head)
+    guard(root, repo, data)
+    verify(head)
     git(root, "push", "--no-follow-tags", "--recurse-submodules=no", "origin", head+":"+target)
     return counts
 
 
-def run():
-    import argparse
+def gate_write(*_):
+    # A missing or inactive ledger never authorizes a standalone write.
+    raise Blocked("use_gate_workflow")
+
+
+def gate_repository(root):
     from gate import repository
+    return repository(root)
+
+
+def run(repository, guard_github, guard_push):
+    import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("action")
@@ -369,20 +371,28 @@ def run():
     if args.action == "audit":
         return {**history(root, data, private), **audit(root, repo, private)}
     if args.action == "push":
-        return push(root, repo, data, private)
+        return push(root, repo, data, private, repository, guard_push)
     if args.action == "github":
-        return github(root, repo, data, private)
+        return github(root, repo, data, private, guard_github)
     if args.action == "check" and isinstance(data, str) and data.strip():
         check(data, private)
         return {"ok": True}
     raise Blocked("invalid_input")
 
 
-if __name__ == "__main__":
+def main(repository, guard_github, guard_push):
     sys.dont_write_bytecode = True
     try:
-        print(json.dumps(run()))
+        print(json.dumps(run(repository, guard_github, guard_push)))
     except Exception as e:
         reason = str(e) if isinstance(e, Blocked) else "check_or_operation_failed"
-        print(json.dumps(dict(stop="privacy_blocked", category=reason)))
-        sys.exit(1)
+        result = dict(stop="privacy_blocked", category=reason)
+        if isinstance(e, Blocked) and hasattr(e, "object_id"):
+            result["object_id"] = e.object_id
+        print(json.dumps(result))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(gate_repository, gate_write, gate_write))

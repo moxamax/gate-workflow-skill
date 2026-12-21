@@ -43,6 +43,10 @@ elif args[3]=="repos/example/demo":
     if (flags/"move").exists():
         (flags/"remote").write_text((flags/"move").read_text())
     print('{"full_name":"example/demo","visibility":"public"}')
+elif args[3].endswith("/commits/main"):
+    print(json.dumps(dict(sha=(flags/"default-tip").read_text())))
+elif args[3].endswith("/pulls/41"):
+    print(json.dumps(dict(head=dict(ref="issue/41-old"))))
 elif "issues/comments" in args[3] and (flags/"leak").exists():
     print('[{"node_id":"Y","body":"BlueExample"}]')
 elif "/issues?" in args[3]:
@@ -76,6 +80,76 @@ else:
         self.assertEqual(result.stderr, "")
         return json.loads(result.stdout)
 
+    def use_project_cli(self):
+        # This checkout contains the scanner, but no working Gate installation or ledger.
+        project = "moxamax/gate-workflow-skill"
+        self.git("remote", "set-url", "origin", f"https://github.com/{project}.git")
+        gh = self.base/"gh"
+        gh.write_text(gh.read_text().replace("example/demo", project))
+        scripts = self.root/"skills/gate-workflow/scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy(self.cli, scripts)
+        self.cli = self.root/"scripts/project_privacy.py"
+        self.cli.parent.mkdir()
+        shutil.copy(Path(__file__).resolve().parents[1]/"scripts/project_privacy.py", self.cli)
+        self.git("add", "--", "scripts/project_privacy.py", "skills/gate-workflow/scripts/privacy.py")
+        self.git("commit", "-qm", "project tools")
+        (self.terms.parent/"bound-v2").touch()
+
+    def test_project_privacy_without_gate(self):
+        self.use_project_cli()
+        self.assertTrue(self.call("check", "維護說明")["ok"])
+        self.assertTrue(self.call("staged", "一般修改")["ok"])
+        self.assertEqual(self.call("check", "BlueExample", False)["category"], "private_term")
+        self.assertEqual(self.call("staged", "BlueExample", False)["category"], "private_term")
+        self.assertFalse((self.terms.parent/"operations.sqlite3").exists())
+
+    def test_project_issue_without_gate_layout(self):
+        self.use_project_cli()
+        issue = dict(action="issue", title="文件", body="補充一個操作範例")
+        self.call("github", dict(issue, body="BlueExample"), False)
+        self.assertFalse(self.post.exists())
+        self.assertEqual(self.call("github", issue)["number"], 8)
+        self.git("remote", "set-url", "origin", "https://github.com/example/demo.git")
+        self.assertEqual(self.call("github", issue, False)["category"], "wrong_repository")
+        self.assertEqual(len(self.post.read_text().splitlines()), 1)
+
+    def test_project_push_without_gate(self):
+        self.use_project_cli()
+        self.git("branch", "-M", "main")
+        data = self.record_push()
+        (self.base/"alert").touch()
+        self.assert_push_blocked(data, "secret_alert")
+        (self.base/"alert").unlink()
+        self.assert_push_blocked(dict(data, head="0"*40), "target_changed")
+        self.assert_push_blocked(dict(data, delivery="legacy"), "invalid_fields")
+        self.call("push", data)
+        self.assertEqual(json.loads(self.attempt.read_text())[-1], data["head"]+":refs/heads/main")
+        self.assertFalse((self.terms.parent/"operations.sqlite3").exists())
+
+    def test_project_protects_old_issue_work(self):
+        self.use_project_cli()
+        self.git("branch", "-M", "main")
+        base = self.git("rev-parse", "HEAD")
+        (self.base/"default-tip").write_text(base)
+        self.git("switch", "-qc", "issue/41-old")
+        self.git("commit", "--allow-empty", "-qm", "unfinished")
+        data = self.record_push()
+        self.assert_push_blocked(data, "reserved_branch")
+        self.git("switch", "-q", "main")
+        self.git("merge", "--ff-only", data["branch"])
+        self.assert_push_blocked(dict(data, branch="main"), "unreleased_issue")
+        (self.base/"default-tip").write_text(data["head"])
+        self.git("commit", "--allow-empty", "-qm", "new change")
+        self.call("push", dict(branch="main", head=self.git("rev-parse", "HEAD")))
+        self.assertTrue(self.attempt.exists())
+        pr = dict(action="pr", title="修正", body="驗證", head=data["branch"], base="main")
+        self.call("github", pr, False)
+        edit = dict(action="edit-pr", number=41, title="更新")
+        self.assertEqual(self.call("github", edit, False)["category"], "reserved_branch")
+        self.assertFalse(self.post.exists())
+        self.assertEqual(self.call("github", dict(pr, head="maintenance"))["number"], 8)
+
     def test_github_blocks_and_redacts(self):
         for value in ["PersonZero", "BlueExample", "%42lueExample", "Someone"+"@mail.test",
                       "/Us"+"ers/other/repo", "ctx_"+"123456789", "ghp_"+"t"*32]:
@@ -90,10 +164,11 @@ else:
         self.assertEqual(self.call("check", value, False)["category"], "email")
 
     def test_checked_github_payload(self):
+        self.use_project_cli()
         result = self.call("github", dict(action="comment", number=3, body="通過"))
         self.assertEqual(result["id"], 123)
         args, sent = json.loads(self.post.read_text())
-        self.assertIn("repos/example/demo/issues/3/comments", args)
+        self.assertIn("repos/moxamax/gate-workflow-skill/issues/3/comments", args)
         self.assertEqual(sent, dict(body="通過"))
 
     def test_index_metadata_and_filenames(self):
@@ -129,50 +204,29 @@ else:
             self.call("github", payload, False)
             self.assertFalse(self.post.exists())
 
-    def test_issue_requires_gate_layout(self):
-        good = "## Gates\n\n- [ ] Gate 1：清單（PASS commit：待填）\n  - G1-AC1 列出一項\n"
-        for body in ("沒有 Gate", "- [ ] Gate 1：清單\n- [ ] Gate 2：篩選\n\n### Gate 1\n- G1-AC1 列出\n"):
-            result = self.call("github", dict(action="issue", title="ok", body=body), False)
-            self.assertEqual(result, dict(stop="privacy_blocked", category="invalid_layout"))
-            self.assertFalse(self.post.exists())
-        result = self.call("github", dict(action="issue", title="ok", body="BlueExample 沒有 Gate"), False)
-        self.assertEqual(result["category"], "private_term")
-        self.assertFalse(self.post.exists())
-        self.assertEqual(self.call("github", dict(action="issue", title="ok", body=good))["number"], 8)
-        writes = [json.loads(line) for line in self.post.read_text().splitlines()]
-        self.assertEqual(len(writes), 1)
-        self.assertIn("repos/example/demo/issues", writes[0][0])
-        self.assertEqual(writes[0][1], dict(title="ok", body=good))
-        self.call("github", dict(action="edit", number=8, body="- [x] Gate 1：清單\n  - G1-AC1 列出一項\n"))
-        self.assertEqual(len(self.post.read_text().splitlines()), 2)
-
-    def test_issue_checks_early_push(self):
-        gates = "## Gates\n\n- [ ] Gate 1：部署（PASS commit：待填）\n  - G1-AC1 看 CI\n"
-        bad = "## 驗收前推送\n\n- Gate 2：不存在的 Gate\n\n" + gates
-        result = self.call("github", dict(action="issue", title="ok", body=bad), False)
-        self.assertEqual(result, dict(stop="privacy_blocked", category="invalid_layout"))
-        self.assertFalse(self.post.exists())
-        good = bad.replace("Gate 2：不存在的 Gate", "Gate 1：push 觸發 CI")
-        self.call("github", dict(action="issue", title="ok", body=good))
+    def test_issue_uses_plain_language(self):
+        self.use_project_cli()
+        payload = dict(action="issue", title="清單", body="新增篩選。輸入空白時顯示全部。")
+        self.assertEqual(self.call("github", payload)["number"], 8)
+        self.assertEqual(json.loads(self.post.read_text())[1]["body"], payload["body"])
+        self.call("github", dict(payload, body="BlueExample"), False)
         self.assertEqual(len(self.post.read_text().splitlines()), 1)
 
-    def test_issue_checks_case_references(self):
-        gates = ("## Gates\n\n- [ ] Gate 1：抽題（PASS commit：待填）\n  - G1-AC1 抽一次\n  - G1-AC2 重抽\n\n"
-                 "## 測試邊界\n\n- 對應 G1-AC1、G1-AC2\n\n## 人工確認\n\n- [ ] G1-AC2：擁有者用手機完成一局\n")
-        bad = gates.replace("G1-AC2：擁有者", "G1-AC4：擁有者")
-        result = self.call("github", dict(action="issue", title="ok", body=bad), False)
-        self.assertEqual(result, dict(stop="privacy_blocked", category="invalid_layout"))
+    def test_public_cli_cannot_bypass_delivery(self):
+        folder = self.root/".git/gate-workflow-v2"
+        folder.mkdir()
+        (folder/"41.json").write_text(json.dumps(dict(phase="review")))
+        self.call("github", dict(action="pr", base="main", head="other", body="ok", title="ok"), False)
+        self.call("github", dict(action="edit", number=41, state="closed"), False)
+        self.call("github", dict(action="edit", number=41, body="changed"), False)
+        self.call("github", dict(action="comment", number=41, body="new scope"), False)
+        self.call("github", dict(action="issue", title="new", body="unrelated"), False)
         self.assertFalse(self.post.exists())
-        self.call("github", dict(action="issue", title="ok", body=gates))
-        self.assertEqual(len(self.post.read_text().splitlines()), 1)
+        self.assert_push_blocked(self.record_push(), "use_gate_workflow")
 
-    def test_issue_requires_progress_placeholder(self):
-        body = "## Gates\n\n- [ ] Gate 1：清單\n  - G1-AC1 列出一項\n"
-        result = self.call("github", dict(action="issue", title="ok", body=body), False)
-        self.assertEqual(result, dict(stop="privacy_blocked", category="invalid_layout"))
-        self.assertFalse(self.post.exists())
-        self.call("github", dict(action="issue", title="ok", body=body.replace("清單", "清單（PASS commit 待填）")))
-        self.assertEqual(len(self.post.read_text().splitlines()), 1)
+    def test_cli_does_not_discard_legacy_work(self):
+        (self.terms.parent/"bound-v2").touch()
+        self.assert_push_blocked(self.record_push(), "use_gate_workflow")
 
     def test_audit_checks_live_edits_and_alerts(self):
         head = self.git("rev-parse", "HEAD")
@@ -240,7 +294,9 @@ else:
         return base
 
     def test_incremental_checks_only_new_commits(self):
+        self.use_project_cli()
         base = self.incremental()
+        self.git("config", "--local", "gateworkflow.incrementalRepo", "moxamax/gate-workflow-skill")
         (self.base/"leak").touch()
         (self.root/"note").write_text("safe")
         self.git("add", "--", "note")
@@ -266,7 +322,19 @@ else:
         (self.root/"note").write_text("ghp_"+"t"*32)
         self.git("add", "--", "note")
         self.git("commit", "-qm", "update")
-        self.assert_push_blocked(self.record_push(), "credential")
+        result = self.call("push", self.record_push(), False)
+        self.assertEqual(result["category"], "credential")
+        self.assertEqual(result["object_id"], self.git("rev-parse", "HEAD:note"))
+        self.assertNotIn("t"*32, str(result))
+        self.assertFalse(self.attempt.exists())
+
+    def test_common_words_and_credential_prefixes(self):
+        self.assertTrue(self.call("check", "task-queue-worker disk-cache-directory asia-pacific-region")["ok"])
+        for prefix in ("sk-", "ASIA", "AKIA", "ghp_"):
+            value = prefix + "a"*24
+            result = self.call("check", value, False)
+            self.assertEqual(result["category"], "credential")
+            self.assertNotIn(value, str(result))
 
     def test_incremental_checks_modified_binary(self):
         self.incremental()
@@ -334,12 +402,13 @@ else:
         self.assertTrue((self.root/"changed").exists())
 
     def test_push_stops_before_writing_and_pins_the_sha(self):
+        self.use_project_cli()
         old_head = self.git("rev-parse", "HEAD")
         self.git("commit", "--allow-empty", "-qm", "second")
         data = self.record_push()
         self.git("remote", "set-url", "--push", "origin", "https://github.com/example/other.git")
         self.assert_push_blocked(data, "target_changed")
-        self.git("remote", "set-url", "--push", "origin", "https://github.com/example/demo.git")
+        self.git("remote", "set-url", "--push", "origin", "https://github.com/moxamax/gate-workflow-skill.git")
         self.assert_push_blocked(dict(data, head=old_head), "target_changed")
         self.assert_push_blocked(dict(data, branch=data["branch"]+"-other"), "target_changed")
         (self.root/"untracked").touch()
@@ -349,3 +418,11 @@ else:
         args = json.loads(self.attempt.read_text())
         self.assertEqual(args[-1], data["head"] + ":refs/heads/" + data["branch"])
         self.assertNotIn("--force", args)
+
+
+    def test_direct_writes_without_job(self):
+        self.call("github", dict(action="issue", title="hi", body="hello"), False)
+        self.call("github", dict(action="edit", number=41, state="closed"), False)
+        self.call("github", dict(action="pr", title="hi", body="hello", head="issue/1", base="main"), False)
+        self.assertFalse(self.post.exists())
+        self.assert_push_blocked(self.record_push(), "use_gate_workflow")
