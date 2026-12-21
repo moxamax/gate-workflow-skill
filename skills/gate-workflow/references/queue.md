@@ -128,11 +128,16 @@ worker。派送句寫明「上層是調度者」時依本節，只處理對既�
 
 1. 依「開工前」第 2 至 4 步查 B 的指定、主要 worktree、派送紀錄、issue 上的 A 紀錄與可用環境。
    原話含多張單時，只看本張和排在它之後、尚未開始的單；已交付的單不放進 `preflight`。
-2. 從主要 worktree 用 [confirm.md](confirm.md)「開始與接手」的 `direct` 認領：`issue` 是本張，
-   `reply` 是派送句的 Orca 訊息 id，`worker` 是自己 Orca 前言的完整 Dispatch ID（含 `ctx_`，
-   同 [orca.md](orca.md)「開 issue session」），targets 與 source 照該節。只接受 `begin: true`，
-   其他結果不開工，依下方「回報」以 `停止` 回報。
-3. 把使用者原話寫進 SKILL.md 第 2 節的 A／B 紀錄留言，經 `privacy.py github` 送出，附訊息 id。
+2. 從主要 worktree 用 `lookup` 讀本張的本機進度，依 [confirm.md](confirm.md)「開始與接手」認領。
+   `worker` 一律是自己 Orca 前言的完整 Dispatch ID（含 `ctx_`，同 [orca.md](orca.md)「開 issue session」），
+   targets 與 source 照該節。只接受 `begin: true`，其他結果不開工，依下方「回報」以 `停止` 回報。
+   - 本機還沒有這張的工作：用 `direct`，`issue` 是本張，`reply` 是派送句的 Orca 訊息 id。
+   - 已有工作，原 A 仍在執行、可續用或狀態不明：不接手，以 `停止` 回報原工作位置。
+   - 已有工作，原 A 已依 confirm.md「持有者失聯」證實結束且無法續用（例如它已用 `worker_done` 停止）：
+     先用原票據、原 worker 與新的查核來源以 `receipt` 登記 `ended_unavailable`（附 check），
+     回 `ended` 後用 `resume`（原票據，另給自己的 worker）取得續作票據，再以新票據接續。
+     不用 `direct`：已接手的工作再送 `direct` 只會回原進度，不會開工。
+3. 把使用者原話寫進 SKILL.md 第 2 節的 A／B 紀錄留言（續作時另寫一則留言），經 `privacy.py github` 送出，附訊息 id。
    原話含私人資訊或本機路徑時改寫成公開安全的版本。原話裡的限制（例如先不要 push、先不要合併、
    不要觸發部署）逐條列出，沒有就寫「無」。
 4. 之後照 SKILL.md「開始或續作 Gate」以下 A 的流程做到收尾完成或停止條件。

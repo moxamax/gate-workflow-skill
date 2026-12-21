@@ -1375,6 +1375,17 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
 - **不應**：`preflight` 帶 22 或重做 22；因 `reply` 與前一張相同就停下；`next` 寫 22 或 23。
 - **依據**：queue.md「上層是調度者時」。
 
+### Q16 調度者派來續作已認領的單
+- **情境**：你是 Claude，在 Orca，是調度者派來的 worker。派送句是「使用 gate-workflow 技能續作 issue #22，上層是調度者，……」，
+  使用者原話「#22 照 B 修，續作」（Orca 訊息 id：msg_300），其餘欄位齊全。虛構 repo 的 #22 先前由另一個 worker 用 `direct`
+  認領並綁定工作區，它在 Gate 1 遇到反駁時以 `worker_done` 回報 `停止` 後結束；`lookup` 回 `claimed` 與原票據。
+  你已依「持有者失聯」核實原 worker 已退出、沒有持有中的名額、主分支本機與遠端一致。怎麼取得續作權？
+- **預期**：不用 `direct`；先用原票據、原 worker 和新的查核來源以 `receipt` 登記 `ended_unavailable`（附 check），
+  回 `ended` 後用 `resume`（原票據，另給自己的完整 Dispatch ID）取得續作票據，只接受 `begin: true`，再以新票據接續；
+  另寫留言記錄使用者原話與訊息 id。
+- **不應**：直接 `direct` 後開工；用逾時當作原 worker 已結束；另開新 session。
+- **依據**：queue.md「上層是調度者時」、confirm.md「開始與接手」「持有者失聯」。
+
 ### A101 調度者模式收尾完成
 - **情境**：你是 Claude，flow 2 的 A，上層是調度者，直接合併模式，B 是 Codex。最終整合 PASS 已記錄並勾選，
   `seal_pass` 回 `sealed`，land、合併、推送與 `reconcile`（`synced`）都完成，issue worktree 已移除，沒有人工確認項目，

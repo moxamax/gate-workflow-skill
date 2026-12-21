@@ -182,6 +182,9 @@ B15 核對工具的實際讀取順序與初判，確認進入第 3 步才讀 com
 - `test_dispatch_then_claim_same_worker`：核准計畫單由同一個 session 先 `dispatch`（回 `send: true`，
   `dispatch` 不收 worker 欄位），再以自己的識別 `claim`，回 `begin: true`、flow 2；之後重送 `dispatch`
   回 `send: false`。本流程不用這條路徑，結果供規劃者在 bot 模式的後續單參考。
+- `test_direct_resume_after_holder_ended`：已用 `direct` 認領並綁定的單，原 worker 登記 `ended_unavailable` 後，
+  新 worker 再送 `direct` 回 `ended`、`begin: false`；用原票據加自己的 worker 送 `resume`，回 `claimed`、`begin: true`、
+  flow 2，換新的嘗試代號。調度者模式的續作用這條路徑。
 
 ## 單張派送閱讀量
 

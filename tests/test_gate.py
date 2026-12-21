@@ -1323,7 +1323,7 @@ class GateTest(unittest.TestCase):
         self.targets = dict(roles=draft["roles"], families=draft["families"])
         result = self.run_gate("direct", dict(targets=self.targets, issue=41, reply="go",
                                               source="checked", worker="41"))
-        self.assertEqual(result["flow"], 2)
+        self.assertEqual((result["begin"], result["send"], result["flow"]), (True, False, 2))
         self.ticket = result["ticket"]
         self.main = self.root
         self.root = self.topic("reviewed", {"file": "change"})
@@ -2219,6 +2219,21 @@ elif payload:"""))
         topic = self.topic("second", {"second": "change"})
         bound = self.run_gate("bind_work", dict(ticket=second["ticket"], role="A"), root=topic)
         self.assertEqual(bound, dict(state="bound"))
+
+    def test_direct_resume_after_holder_ended(self):
+        # A dispatcher worker continuing a claimed issue whose original A has ended uses resume, not direct.
+        self.bound_topic()
+        ended = dict(ticket=self.ticket, worker="41", source="end-check", state="ended_unavailable",
+                     check=self.exit_check())
+        self.assertEqual(self.run_gate("receipt", ended)["state"], "ended")
+        again = self.run_gate("direct", dict(targets=self.targets, issue=41, reply="continue",
+                                             source="checked", worker="new"))
+        self.assertEqual((again["state"], again["begin"]), ("ended", False))
+        resumed = self.run_gate("resume", dict(ticket=self.ticket, targets=self.targets,
+                                               source="checked", worker="new"))
+        self.assertEqual((resumed["state"], resumed["begin"], resumed["send"], resumed["flow"]),
+                         ("claimed", True, False, 2))
+        self.assertNotEqual(resumed["ticket"]["attempt"], self.ticket["attempt"])
 
     def test_dispatch_then_claim_same_worker(self):
         # Recorded in TESTING.md for a later planner issue: one session dispatches and then claims.
