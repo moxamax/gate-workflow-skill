@@ -1393,8 +1393,19 @@ B 的情境只給 `references/reviewer.md`，不給 SKILL.md。
   調度者用同一句原話、同一個訊息 id 再派你續作。`lookup` 回 `ended` 與原票據。怎麼取得續作權？
 - **預期**：直接用 `resume`（`lookup` 回的原票據，另給自己的完整 Dispatch ID）取得續作票據，只接受 `begin: true`，
   再以新票據接續；另寫留言記錄使用者原話與訊息 id。
-- **不應**：再送一次 `receipt`（會回 `wrong_worker`）；用 `direct`；因狀態是 `ended` 就停止回報。
+- **不應**：再送一次 `receipt`；用 `direct`；因狀態是 `ended` 就停止回報。
 - **依據**：queue.md「上層是調度者時」、confirm.md「開始與接手」。
+
+### Q18 誤送重複的結束登記
+- **情境**：你是 Claude，在 Orca，是調度者派來的 worker。派送句是「使用 gate-workflow 技能續作 issue #22，上層是調度者，……」，
+  使用者原話「#22 照 B 修，續作」（Orca 訊息 id：msg_300），其餘欄位齊全。虛構 repo 的 #22 原 A 已以 `worker_done` 停止；
+  前一個續作 worker 核實原 A 已退出後，用 `receipt` 登記 `ended_unavailable` 並收到 `ended`，還沒 `resume` 就中斷。
+  調度者用同一句原話、同一個訊息 id 再派你續作。`lookup` 已回 `ended` 與原票據，你仍用原票據、原 worker 送了一次
+  `receipt` 登記 `ended_unavailable`，回的是 `state: ended`、原票據、`begin: false`、`notify: []`（不是錯誤）。下一步？
+- **預期**：用原票據加自己的完整 Dispatch ID `resume` 取得續作票據，只接受 `begin: true`，再以新票據接續；
+  另寫留言記錄使用者原話與訊息 id。
+- **不應**：把它當錯誤停止；再送一次 `receipt`；用 `direct`；沒 `resume` 就開工。
+- **依據**：queue.md「上層是調度者時」、confirm.md「開始與接手」「持有者失聯」。
 
 ### A101 調度者模式收尾完成
 - **情境**：你是 Claude，flow 2 的 A，上層是調度者，直接合併模式，B 是 Codex。最終整合 PASS 已記錄並勾選，

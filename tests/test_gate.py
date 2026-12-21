@@ -2220,17 +2220,36 @@ elif payload:"""))
         bound = self.run_gate("bind_work", dict(ticket=second["ticket"], role="A"), root=topic)
         self.assertEqual(bound, dict(state="bound"))
 
+    def test_resent_end_after_delivery(self):
+        # A delivered issue stays closed to ended_unavailable, even from its original worker.
+        self.start_delivery()
+        self.interrupted_push()
+        self.run_gate("reconcile", self.a, root=self.one)
+        self.update_first(state="closed")
+        head = self.a["review"]["head"]
+        done = dict(ticket=self.ticket, worker="41", result="closed", source="done", head=head, merge=head)
+        self.assertEqual(self.run_gate("deliver", done)["state"], "delivered")
+        ended = dict(ticket=self.ticket, worker="41", source="end-check", state="ended_unavailable",
+                     check=self.exit_check())
+        self.assertEqual(self.run_gate("receipt", ended, ok=False)["stop"], "wrong_worker")
+
     def test_direct_resume_after_holder_ended(self):
         # A dispatcher worker continuing a claimed issue whose original A has ended uses resume, not direct.
         self.bound_topic()
         ended = dict(ticket=self.ticket, worker="41", source="end-check", state="ended_unavailable",
                      check=self.exit_check())
         self.assertEqual(self.run_gate("receipt", ended)["state"], "ended")
-        # Interrupted after the receipt: lookup is ended, and receipting again is refused.
+        # Interrupted after the receipt: lookup is ended, and resending the same end only reports it.
         seen = self.run_gate("lookup", dict(issue=41))
         self.assertEqual((seen["state"], seen["ticket"]), ("ended", self.ticket))
-        retry = dict(ended, source="end-check-2", check=self.exit_check())
-        self.assertIn("wrong_worker", json.dumps(self.run_gate("receipt", retry, ok=False)))
+        ledger = self.main / ".git/gate-workflow/operations.sqlite3"
+        before = ledger.read_bytes()
+        unchecked = {key: value for key, value in ended.items() if key != "check"}
+        for retry in (ended, dict(ended, source="end-check-2"), unchecked):
+            self.assertEqual(self.run_gate("receipt", retry), dict(seen, notify=[]))
+        self.assertIn("missing_text", json.dumps(self.run_gate("receipt", dict(ended, source=""), ok=False)))
+        self.assertEqual(ledger.read_bytes(), before)
+        self.assertEqual(self.run_gate("lookup", dict(issue=41)), seen)
         again = self.run_gate("direct", dict(targets=self.targets, issue=41, reply="continue",
                                              source="checked", worker="new"))
         self.assertEqual((again["state"], again["begin"]), ("ended", False))
@@ -2239,6 +2258,25 @@ elif payload:"""))
         self.assertEqual((resumed["state"], resumed["begin"], resumed["send"], resumed["flow"]),
                          ("claimed", True, False, 2))
         self.assertNotEqual(resumed["ticket"]["attempt"], self.ticket["attempt"])
+        bound = self.run_gate("bind_work", dict(ticket=resumed["ticket"], role="A"))
+        self.assertEqual(bound, dict(state="bound"))
+
+    def test_resent_end_stays_narrow(self):
+        # Only the original worker resending ended_unavailable on the current ticket is let through.
+        self.bound_topic()
+        ended = dict(ticket=self.ticket, worker="41", source="checked", state="ended_unavailable",
+                     check=self.exit_check())
+        self.assertEqual(self.run_gate("receipt", ended, ok=False)["stop"], "unknown_worker")
+        ended["source"] = "end-check"
+        self.assertEqual(self.run_gate("receipt", ended)["state"], "ended")
+        refused = [dict(ended, worker="other"),
+                   dict(ticket=self.ticket, worker="41", source="ready-check", state="ready")]
+        for retry in refused:
+            self.assertEqual(self.run_gate("receipt", retry, ok=False)["stop"], "wrong_worker")
+        resumed = self.run_gate("resume", dict(ticket=self.ticket, targets=self.targets,
+                                               source="checked", worker="new"))
+        self.assertTrue(resumed["begin"])
+        self.assertEqual(self.run_gate("receipt", ended, ok=False)["stop"], "wrong_attempt")
 
     def test_dispatch_then_claim_same_worker(self):
         # Recorded in TESTING.md for a later planner issue: one session dispatches and then claims.
@@ -2426,6 +2464,10 @@ elif payload:"""))
             self.assertFalse(self.run_gate("acquire", other)["run"])
         result = self.run_gate("receipt", dict(end, check=check))
         self.assertEqual(result["notify"], [dict(wait="other", session=other["session"])])
+        before = self.database().read_bytes()
+        resent = self.run_gate("receipt", dict(end, source="exit-again", check=check))
+        self.assertEqual((resent["state"], resent["notify"]), ("ended", []))
+        self.assertEqual(self.database().read_bytes(), before)
         self.assertTrue(self.run_gate("acquire", other)["run"])
         resume = dict(ticket=old["ticket"], targets=self.targets, source="again", worker="new")
         self.assertTrue(self.run_gate("resume", resume)["begin"])
