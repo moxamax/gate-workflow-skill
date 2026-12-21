@@ -2226,6 +2226,11 @@ elif payload:"""))
         ended = dict(ticket=self.ticket, worker="41", source="end-check", state="ended_unavailable",
                      check=self.exit_check())
         self.assertEqual(self.run_gate("receipt", ended)["state"], "ended")
+        # Interrupted after the receipt: lookup is ended, and receipting again is refused.
+        seen = self.run_gate("lookup", dict(issue=41))
+        self.assertEqual((seen["state"], seen["ticket"]), ("ended", self.ticket))
+        retry = dict(ended, source="end-check-2", check=self.exit_check())
+        self.assertIn("wrong_worker", json.dumps(self.run_gate("receipt", retry, ok=False)))
         again = self.run_gate("direct", dict(targets=self.targets, issue=41, reply="continue",
                                              source="checked", worker="new"))
         self.assertEqual((again["state"], again["begin"]), ("ended", False))
