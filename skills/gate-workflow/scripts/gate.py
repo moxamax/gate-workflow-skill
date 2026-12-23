@@ -199,7 +199,8 @@ def issue_version(root, repo, options, *, allow_closed=False, delivery=False, in
     if options.get("trusted_user_id") is not None:
         result["trusted_user_id"] = expected
     if inspect:
-        result.update(repo=repo, issue=number, untrusted_data=content)
+        result.update(repo=repo, issue=number, state=item["state"], state_reason=item.get("state_reason"),
+                      untrusted_data=content)
     return result
 
 
@@ -250,8 +251,89 @@ def check_legacy(folder):
 
 def idle(folder, reason):
     check_legacy(folder)
+    idle_v2(folder, reason)
+
+
+def idle_v2(folder, reason):
     for path in folder.glob("*.json"):
         require(json.loads(path.read_text())["phase"] in ("done", "cancelled"), reason)
+
+
+def legacy_evidence(root, repo, data):
+    n, head, merged = data["issue"], data["head"], data["merged"]
+    require(all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (head, merged)), "wrong_merge")
+    branch, tip = target(root, repo)
+    require(git(root, "symbolic-ref", "--short", "HEAD") == branch
+            and git(root, "rev-parse", "HEAD") == tip, "wrong_merge")
+    git(root, "merge-base", "--is-ancestor", merged, tip)
+    parents = git(root, "show", "-s", "--format=%P", merged).split()
+    tree = git(root, "rev-parse", merged+"^{tree}")
+    require(len(parents) == 2 and parents[1] == head
+            and git(root, "rev-parse", head+"^{tree}") == tree, "wrong_merge")
+    live = issue_version(root, repo, data, inspect=True, allow_closed=True)
+    require(live["scope"] == data["scope"], "issue_changed")
+    require(live["state"] == ("open" if live["manual"] else "closed")
+            and live["state_reason"] != "not_planned", "closure_mismatch")
+    content = live["untrusted_data"]
+    comments = content["comments"]
+    require(len(comments) >= 2, "legacy_evidence")
+    review, report = (row["body"] for row in comments[-2:])
+    gate = re.match(rf"## 驗收結論：PASS（issue #{n} Gate ([1-9]\d*)，最終整合）\r?\n", review)
+    gates = re.findall(r"^- \[([ xX])\] Gate (\d+)\b(.*)$", content["body"], re.M)
+    require(gate and gates and all(mark.lower() == "x" for mark, _, _ in gates)
+            and gates[-1][1] == gate[1] and f"PASS commit：`{head}`" in gates[-1][2]
+            and f"受驗 head `{head}`" in review and f"目標 `{branch}` `{parents[0]}`" in review
+            and f"候選 tree `{tree}`" in review and report.startswith("## 收尾：已合併並推送")
+            and f"- 最終受驗 SHA：`{head}`" in report and f"- 合併結果 SHA：`{merged}`" in report,
+            "legacy_evidence")
+    return live["manual"]
+
+
+def reconcile_legacy(root, repo, folder, data):
+    # Only an explicit, evidence-bound repair of a finished standalone merge.
+    idle_v2(folder, "another_active_issue")
+    legacy = folder.parent / "gate-workflow"
+    n, seq = data["issue"], data["seq"]
+    require(positive_id(seq), "wrong_attempt")
+    source = digest(dict(action="reconcile_legacy", repo=repo, issue=n, seq=seq,
+                         approval=text(data["approval"]), scope=data["scope"],
+                         head=data["head"], merged=data["merged"]))
+    db = legacy / "operations.sqlite3"
+    require(db.is_file() and not db.is_symlink() and not legacy.is_symlink(), "missing_ledger")
+    with (legacy/"lock").open() as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Stop("busy")
+        with closing(sqlite3.connect(db.as_uri()+"?mode=rw", uri=True)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN IMMEDIATE")
+            job = conn.execute("""SELECT * FROM jobs WHERE repo=? AND issue=?
+                               ORDER BY seq DESC LIMIT 1""", (repo, n)).fetchone()
+            require(job and job["seq"] == seq and job["flow"] == 2 and job["claimed"] == 1
+                    and job["state"] in ("claimed", "delivered"), "wrong_attempt")
+            token = text(job["token"])
+            binding = conn.execute("SELECT plan FROM bindings WHERE repo=? AND issue=?", (repo, n)).fetchone()
+            require(binding and binding["plan"] is None and job["pull"] is None and job["seal"] is None
+                    and not conn.execute("SELECT 1 FROM landings WHERE token=?", (token,)).fetchone()
+                    and not conn.execute("SELECT 1 FROM resources WHERE token=? AND state!='released'",
+                                         (token,)).fetchone(), "legacy_pending")
+            topic = text(job["topic"])
+            checkout = Path(text(job["checkout"]))
+            require(re.fullmatch(f"issue/{n}(-[a-zA-Z0-9._-]+)?", topic)
+                    and checkout.is_absolute() and not checkout.exists()
+                    and not git(root, "branch", "--list", topic), "legacy_pending")
+            manual = legacy_evidence(root, repo, data)
+            record = (token, data["head"], data["merged"], None, source)
+            if job["state"] == "delivered":
+                saved = conn.execute("SELECT token,head,merged,pr,source FROM deliveries WHERE token=?",
+                                     (token,)).fetchone()
+                require(saved and tuple(saved) == record, "delivery_conflict")
+            else:
+                conn.execute("INSERT INTO deliveries(token,head,merged,pr,source) VALUES(?,?,?,?,?)", record)
+                conn.execute("UPDATE jobs SET state='delivered' WHERE seq=?", (seq,))
+    return dict(issue=n, state="delivered", head=data["head"], merged=data["merged"], manual=manual,
+                source=source)
 
 
 def create_issue(root, repo, data):
@@ -594,6 +676,8 @@ def run(root, action, data):
     if action == "inspect":
         return issue_version(root, repo, data, inspect=True, allow_closed=True)
     with workspace(root) as directory:
+        if action == "reconcile_legacy":
+            return reconcile_legacy(root, repo, directory, data)
         path = directory / f"{n}.json"
         if action in ("start", "restart"):
             prior = json.loads(path.read_text()) if path.exists() else None

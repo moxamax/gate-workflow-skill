@@ -1,8 +1,10 @@
 """Exercise the installed CLI with real Git worktrees and offline GitHub and push substitutes."""
+import fcntl
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -732,6 +734,108 @@ class GateTest(unittest.TestCase):
         self.verdict(self.call("submit", checks="again")["round"])
         self.assertEqual(self.call("deliver")["pr"], 5)
         self.assertEqual((self.base/"writes").read_text().splitlines(), ["pulls"])
+
+    def legacy_merge(self):
+        (self.root/"feature").write_text("new")
+        self.git("add", "feature")
+        head = self.commit("change")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        self.git("merge", "--no-ff", "-m", "merge", head, root=self.main)
+        self.git("worktree", "remove", str(self.root), root=self.main)
+        self.root = self.main
+        self.git("branch", "-d", "issue/41-list")
+        merged = self.git("rev-parse", "HEAD")
+        self.write("tip", merged)
+        body = f"- [x] Gate 1（PASS commit：`{head}`）\n## 人工確認\n- [ ] 確認文字"
+        self.write("issue", dict(self.read("issue"), body=body, comments=2))
+        review = (f"## 驗收結論：PASS（issue #41 Gate 1，最終整合）\n"
+                  f"受驗 head `{head}`；目標 `main` `{self.tip}`；候選 tree `{tree}`")
+        report = f"## 收尾：已合併並推送\n- 最終受驗 SHA：`{head}`\n- 合併結果 SHA：`{merged}`"
+        self.write("comments", [dict(id=i, user=self.read("owner"), body=b)
+                                for i, b in enumerate([review, report], 1)])
+        folder = self.main/".git/gate-workflow"
+        folder.mkdir()
+        (folder/"lock").touch()
+        self.db = sqlite3.connect(folder/"operations.sqlite3", isolation_level=None)
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            CREATE TABLE jobs(seq PRIMARY KEY, repo, issue, token, state, flow, checkout, topic, pull, seal, claimed DEFAULT 1);
+            INSERT INTO jobs VALUES(1,'example/demo',41,'first','ended',2,'/old','issue/41-list',NULL,NULL,1);
+            INSERT INTO jobs VALUES(2,'example/demo',41,'last','claimed',2,'/old','issue/41-list',NULL,NULL,1);
+            CREATE TABLE bindings(repo,issue,plan);
+            INSERT INTO bindings VALUES('example/demo',41,NULL);
+            CREATE TABLE landings(token);
+            CREATE TABLE resources(token,state);
+            CREATE TABLE deliveries(token PRIMARY KEY,head,merged,pr,source);
+        """)
+        return dict(seq=2, head=head, merged=merged, scope=self.call("inspect")["scope"], approval="request")
+
+    def test_reconcile_legacy(self):
+        args = self.legacy_merge()
+        self.call("start", "legacy_work", **self.start)
+        result = self.call("reconcile_legacy", **args)
+        self.assertTrue(result["manual"])
+        self.assertEqual(self.read("issue")["state"], "open")
+        self.assertEqual(self.call("reconcile_legacy", **args), result)
+        self.assertEqual(self.db.execute("SELECT state FROM jobs ORDER BY seq").fetchall(),
+                         [("ended",), ("delivered",)])
+        self.assertEqual(self.db.execute("SELECT token,head,merged,pr FROM deliveries").fetchall(),
+                         [("last", args["head"], args["merged"], None)])
+        self.assertFalse((self.base/"writes").exists() or (self.base/"pushes").exists())
+        self.git("worktree", "add", "-qb", "issue/41-list", str(self.base/"new"))
+        self.root = self.base/"new"
+        self.assertEqual(self.call("start", **self.start)["phase"], "develop")
+
+    def test_reconcile_legacy_rejects_conflicts(self):
+        args = self.legacy_merge()
+        action = "reconcile_legacy"
+        with (self.main/".git/gate-workflow/lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.call(action, "busy", **args)
+        self.call(action, "wrong_attempt", **dict(args, seq=1))
+        self.db.execute("INSERT INTO landings VALUES('last')")
+        self.call(action, "legacy_pending", **args)
+        self.db.execute("DELETE FROM landings")
+        self.call(action, "wrong_merge", **dict(args, head=self.tip))
+        self.write("tip", self.tip)
+        self.call(action, "wrong_merge", **args)
+        self.write("tip", args["merged"])
+        self.call(action, "issue_changed", **dict(args, scope="changed"))
+        comments = self.read("comments")
+        self.write("comments", [dict(comments[0], body="## 驗收結論：REWORK"), comments[1]])
+        self.call(action, "legacy_evidence", **dict(args, scope=self.call("inspect")["scope"]))
+        self.write("comments", comments)
+        self.write("history", {"C2": None})
+        self.call(action, "legacy_evidence", **dict(args, scope=self.call("inspect")["scope"]))
+        self.assertEqual(self.db.execute("SELECT state FROM jobs WHERE seq=2").fetchone(), ("claimed",))
+        self.assertFalse(self.db.execute("SELECT * FROM deliveries").fetchall())
+
+    def test_legacy_transaction_and_closure(self):
+        args = self.legacy_merge()
+        action = "reconcile_legacy"
+        self.write("issue", dict(self.read("issue"), state="closed"))
+        self.call(action, "closure_mismatch", **args)
+        self.write("issue", dict(self.read("issue"), body=self.read("issue")["body"].replace("[ ]", "[x]"),
+                                 state_reason="not_planned"))
+        args["scope"] = self.call("inspect")["scope"]
+        self.call(action, "closure_mismatch", **args)
+        self.write("issue", dict(self.read("issue"), state_reason="completed"))
+        self.db.executescript("""CREATE TRIGGER fail BEFORE UPDATE ON jobs
+                               BEGIN SELECT RAISE(ABORT, 'failed'); END;""")
+        self.call(action, "check_failed", **args)
+        self.assertFalse(self.db.execute("SELECT * FROM deliveries").fetchall())
+        self.db.execute("DROP TRIGGER fail")
+        self.assertFalse(self.call(action, **args)["manual"])
+        self.call(action, "delivery_conflict", **dict(args, approval="different"))
+
+    def test_legacy_rejects_changed_merge_tree(self):
+        args = self.legacy_merge()
+        (self.root/"feature").write_text("changed")
+        self.git("commit", "-qam", "changed", "--amend")
+        args["merged"] = self.git("rev-parse", "HEAD")
+        self.write("tip", args["merged"])
+        self.call("reconcile_legacy", "wrong_merge", **args)
+        self.assertFalse(self.db.execute("SELECT * FROM deliveries").fetchall())
 
     def test_legacy_preview_ledger_is_preserved(self):
         self.call("start", **self.start)
