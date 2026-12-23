@@ -1,4 +1,5 @@
 """Check publication inputs locally. Never print a match or a private path."""
+from contextlib import contextmanager
 import html
 import json
 from pathlib import Path
@@ -344,9 +345,48 @@ def push(root, repo, data, private, repository, guard, *, before_head=None, new_
     return counts
 
 
-def gate_write(*_):
-    # A missing or inactive ledger never authorizes a standalone write.
-    raise Blocked("use_gate_workflow")
+@contextmanager
+def gate_ledger(root):
+    # Share the lock and ledgers with gate.py. An empty ledger is not an authorization by itself.
+    import gate
+    try:
+        with gate.workspace(root) as folder:
+            gate.check_legacy(folder)
+            yield gate, folder
+    except gate.Stop as error:
+        raise Blocked(str(error))
+
+
+@contextmanager
+def gate_github(root, repo, action, data, number):
+    # Closing an issue without its own active record is the only standalone GitHub write.
+    if action != "edit" or data != {"state": "closed"}:
+        raise Blocked("use_gate_workflow")
+    with gate_ledger(root) as (_, folder):
+        record = folder / f"{number}.json"
+        if record.exists() and json.loads(record.read_text())["phase"] not in ("done", "cancelled"):
+            raise Blocked("use_gate_workflow")
+        item = gh_read(root, f"repos/{repo}/issues/{number}")
+        if item["number"] != number or "pull_request" in item or item["state"] != "open":
+            raise Blocked("issue_not_open")
+        yield
+
+
+def gate_push(root, repo, data):
+    if data["branch"].startswith("issue/"):
+        raise Blocked("use_gate_workflow")
+    with gate_ledger(root) as (gate, folder):
+        gate.idle(folder, "use_gate_workflow")
+        # An ordinary branch must not carry commits that an issue branch has not delivered.
+        if git(root, "for-each-ref", "--format=%(refname)", "refs/heads/issue/"):
+            _, base = gate.target(root, repo)
+            try:
+                pending = git(root, "rev-list", "--branches=issue/*", "--not", base).splitlines()
+                proposed = git(root, "rev-list", data["head"], "--not", base).splitlines()
+            except subprocess.CalledProcessError:
+                raise Blocked("fetch_target")
+            if set(pending).intersection(proposed):
+                raise Blocked("unreleased_issue")
 
 
 def gate_repository(root):
@@ -395,4 +435,4 @@ def main(repository, guard_github, guard_push):
 
 
 if __name__ == "__main__":
-    sys.exit(main(gate_repository, gate_write, gate_write))
+    sys.exit(main(gate_repository, gate_github, gate_push))

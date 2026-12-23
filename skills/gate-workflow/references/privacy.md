@@ -32,7 +32,25 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
 | stage 後、commit 前 | `staged` 傳完整提交訊息的 JSON 字串。核對作者、提交者、暫存檔名及實際暫存內容。保持同一份訊息與暫存內容提交。 |
 | 檢查 Git 歷史或完整交付範圍 | `history` 或 `audit` 傳完整 SHA 的 JSON 字串。後者另查遠端。 |
 
-此 CLI 只提供查核。建單走[操作手冊](operations.md)的 `create`，推送、建立 PR 或結案只用 `deliver`。兩者會檢查後直接送出同一份資料。即使本機沒有工作紀錄，也不能直接用 `privacy.py github` 或 `privacy.py push` 寫入。不要改走其他工具繞過。
+建單走[操作手冊](operations.md)的 `create`。issue 工作的推送、建立 PR 和結案只用 `deliver`。兩者會檢查後直接送出同一份資料。此 CLI 能直接寫入的只有下節兩項。不要改走其他工具繞過。
+
+## 直接推送與關單
+
+用於沒有走 Gate 的一般修改。使用者須在原始對話明確授權這次推送或關單，程式無法代為判斷。沒有工作紀錄、檢查通過都不等於授權。
+
+| 動作 | 輸入 | 條件 |
+| --- | --- | --- |
+| `push` | `{"branch":"main","head":"完整 SHA"}` | 工作區乾淨，目前分支與 HEAD 等於輸入值。這份 clone 沒有未完成的工作紀錄。不收 `issue/*` 分支，也不能帶入這些分支尚未進遠端預設分支的提交 |
+| `github` | `{"action":"edit","number":41,"state":"closed"}` | 該 issue 沒有未完成的工作紀錄，遠端仍開啟且不是 PR。只改狀態，不收留言、標題、內文或重開 |
+
+先核對待推送的每筆提交都在授權內，查明推送會觸發的部署。`push` 依下方範圍檢查後推送同一個 SHA，不強制推送。
+
+- `use_gate_workflow`：有未完成的工作或動作不在上表。改用 [Gate 流程](operations.md)，不刪紀錄放行。
+- `legacy_work`：舊版帳本有未交付的工作或已缺失。依[恢復說明](operations.md#恢復)查證。
+- `busy`：另一個 Gate 動作執行中，等它結束。
+- `fetch_target`：本機缺遠端預設分支的提交，先 fetch 再查。
+- `unreleased_issue`：分支含未交付的 issue 提交。保留原分支，由使用者決定範圍。
+- `issue_not_open`：已關閉、編號不符或是 PR，先查遠端。
 
 ## 推送範圍
 

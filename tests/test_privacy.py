@@ -1,4 +1,5 @@
 """Black-box checks in an isolated repository with a recording gh substitute."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -42,11 +43,13 @@ elif args[3]=="repos/example/demo":
         Path("changed").touch()
     if (flags/"move").exists():
         (flags/"remote").write_text((flags/"move").read_text())
-    print('{"full_name":"example/demo","visibility":"public"}')
+    print('{"full_name":"example/demo","visibility":"public","default_branch":"main"}')
 elif args[3].endswith("/commits/main"):
     print(json.dumps(dict(sha=(flags/"default-tip").read_text())))
 elif args[3].endswith("/pulls/41"):
     print(json.dumps(dict(head=dict(ref="issue/41-old"))))
+elif args[3].endswith("/issues/41"):
+    print((flags/"issue").read_text() if (flags/"issue").exists() else '{"number":41,"state":"open"}')
 elif "issues/comments" in args[3] and (flags/"leak").exists():
     print('[{"node_id":"Y","body":"BlueExample"}]')
 elif "/issues?" in args[3]:
@@ -217,7 +220,8 @@ else:
         folder.mkdir()
         (folder/"41.json").write_text(json.dumps(dict(phase="review")))
         self.call("github", dict(action="pr", base="main", head="other", body="ok", title="ok"), False)
-        self.call("github", dict(action="edit", number=41, state="closed"), False)
+        result = self.call("github", dict(action="edit", number=41, state="closed"), False)
+        self.assertEqual(result["category"], "use_gate_workflow")
         self.call("github", dict(action="edit", number=41, body="changed"), False)
         self.call("github", dict(action="comment", number=41, body="new scope"), False)
         self.call("github", dict(action="issue", title="new", body="unrelated"), False)
@@ -226,7 +230,10 @@ else:
 
     def test_cli_does_not_discard_legacy_work(self):
         (self.terms.parent/"bound-v2").touch()
-        self.assert_push_blocked(self.record_push(), "use_gate_workflow")
+        self.assert_push_blocked(self.record_push(), "legacy_work")
+        result = self.call("github", dict(action="edit", number=41, state="closed"), False)
+        self.assertEqual(result["category"], "legacy_work")
+        self.assertFalse(self.post.exists())
 
     def test_audit_checks_live_edits_and_alerts(self):
         head = self.git("rev-parse", "HEAD")
@@ -419,10 +426,72 @@ else:
         self.assertEqual(args[-1], data["head"] + ":refs/heads/" + data["branch"])
         self.assertNotIn("--force", args)
 
+    def test_direct_push_without_job(self):
+        self.git("branch", "-M", "main")
+        data = self.record_push()
+        (self.base/"leak").touch()
+        self.assert_push_blocked(data, "private_term")
+        (self.base/"leak").unlink()
+        self.assert_push_blocked(dict(data, approval="request"), "invalid_fields")
+        self.assertEqual(self.call("push", data)["commits"], 1)
+        args = json.loads(self.attempt.read_text())
+        self.assertEqual(args[-1], data["head"] + ":refs/heads/main")
+        self.assertNotIn("--force", args)
 
-    def test_direct_writes_without_job(self):
-        self.call("github", dict(action="issue", title="hi", body="hello"), False)
-        self.call("github", dict(action="edit", number=41, state="closed"), False)
-        self.call("github", dict(action="pr", title="hi", body="hello", head="issue/1", base="main"), False)
+    def test_direct_push_ignores_finished_work_and_respects_the_lock(self):
+        folder = self.root/".git/gate-workflow-v2"
+        folder.mkdir()
+        for number, phase in ((41, "done"), (42, "cancelled")):
+            (folder/f"{number}.json").write_text(json.dumps(dict(phase=phase)))
+        data = self.record_push()
+        with (folder/"lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assert_push_blocked(data, "busy")
+        self.call("push", data)
+        self.assertTrue(self.attempt.exists())
+
+    def test_direct_push_never_carries_issue_work(self):
+        self.git("branch", "-M", "main")
+        base = self.git("rev-parse", "HEAD")
+        (self.base/"default-tip").write_text(base)
+        self.git("switch", "-qc", "issue/41-old")
+        self.git("commit", "--allow-empty", "-qm", "unfinished")
+        data = self.record_push()
+        self.assert_push_blocked(data, "use_gate_workflow")
+        self.git("switch", "-qc", "topic")
+        self.assert_push_blocked(dict(data, branch="topic"), "unreleased_issue")
+        (self.base/"default-tip").write_text("a"*40)
+        self.assert_push_blocked(dict(data, branch="topic"), "fetch_target")
+        (self.base/"default-tip").write_text(base)
+        self.git("switch", "-q", "main")
+        self.git("commit", "--allow-empty", "-qm", "ordinary change")
+        head = self.git("rev-parse", "HEAD")
+        self.call("push", dict(branch="main", head=head))
+        self.assertEqual(json.loads(self.attempt.read_text())[-1], head + ":refs/heads/main")
+
+    def test_direct_close_without_job(self):
+        folder = self.root/".git/gate-workflow-v2"
+        folder.mkdir()
+        (folder/"42.json").write_text(json.dumps(dict(phase="review")))
+        close = dict(action="edit", number=41, state="closed")
+        for item in (dict(number=41, state="open", pull_request={}), dict(number=41, state="closed"),
+                     dict(number=5, state="open")):
+            (self.base/"issue").write_text(json.dumps(item))
+            self.assertEqual(self.call("github", close, False)["category"], "issue_not_open")
+        (self.base/"issue").unlink()
         self.assertFalse(self.post.exists())
-        self.assert_push_blocked(self.record_push(), "use_gate_workflow")
+        self.assertEqual(self.call("github", close)["number"], 8)
+        args, sent = json.loads(self.post.read_text())
+        self.assertIn("repos/example/demo/issues/41", args)
+        self.assertEqual(sent, dict(state="closed"))
+
+    def test_other_direct_writes_stay_blocked(self):
+        for payload in (dict(action="issue", title="hi", body="hello"),
+                        dict(action="edit", number=41, state="open"),
+                        dict(action="edit", number=41, state="closed", body="changed"),
+                        dict(action="comment", number=41, body="hello"),
+                        dict(action="edit-comment", number=41, body="hello"),
+                        dict(action="edit-pr", number=41, title="hello"),
+                        dict(action="pr", title="hi", body="hello", head="topic", base="main")):
+            self.assertEqual(self.call("github", payload, False)["category"], "use_gate_workflow")
+        self.assertFalse(self.post.exists())
