@@ -27,10 +27,21 @@ from pathlib import Path
 import json, sys
 args = sys.argv[1:]
 flags = Path(__file__).parent
+stored = flags/"comments"
+comments = json.loads(stored.read_text()) if stored.exists() else []
 if "--input" in args:
     with Path("write").open("a") as log:
         sent = json.load(sys.stdin)
         print(json.dumps([args, sent]), file=log)
+    if args[3].endswith("/issues/41/comments"):
+        if not (flags/"comment-unapplied").exists():
+            # GitHub may return other line endings and drop outer whitespace.
+            body = sent["body"].strip().replace("\n", "\r\n")
+            stored.write_text(json.dumps([*comments, dict(id=len(comments)+1, user=dict(id=7), body=body)]))
+        if (flags/"comment-lost").exists():
+            sys.exit(1)
+        print('{"id":123}')
+        sys.exit()
     if args[3].endswith("/issues/41") and not (flags/"unapplied").exists():
         (flags/"issue").write_text(json.dumps(dict(number=41, state=sent["state"])))
     if (flags/"lost-reply").exists():
@@ -54,8 +65,17 @@ elif args[3].endswith("/commits/main"):
     print(json.dumps(dict(sha=(flags/"default-tip").read_text())))
 elif args[3].endswith("/pulls/41"):
     print(json.dumps(dict(head=dict(ref="issue/41-old"))))
+elif args[3]=="user":
+    print('{"id":7}')
+elif "/issues/41/comments?" in args[3]:
+    if (flags/"comments-unreadable").exists():
+        sys.exit(1)
+    query = dict(part.split("=") for part in args[3].split("?")[1].split("&"))
+    size, page = int(query["per_page"]), int(query["page"])
+    print(json.dumps(comments[size*(page-1):size*page]))
 elif args[3].endswith("/issues/41"):
-    print((flags/"issue").read_text() if (flags/"issue").exists() else '{"number":41,"state":"open"}')
+    item = json.loads((flags/"issue").read_text()) if (flags/"issue").exists() else dict(number=41, state="open")
+    print(json.dumps(dict(dict(comments=len(comments)), **item)))
 elif "issues/comments" in args[3] and (flags/"leak").exists():
     print('[{"node_id":"Y","body":"BlueExample"}]')
 elif "/issues?" in args[3]:
@@ -568,6 +588,94 @@ else:
         args, sent = json.loads(self.post.read_text())
         self.assertIn("repos/example/demo/issues/41", args)
         self.assertEqual(sent, dict(state="closed"))
+
+    REPORT = "\n已重開服務。\n\n觀察一天正常。\n"
+    CLOSE = dict(action="edit", number=41, state="closed", comment=REPORT)
+
+    def writes(self):
+        # Route and body of every write, in order.
+        lines = self.post.read_text().splitlines() if self.post.exists() else []
+        return [(args[3].removeprefix("repos/example/demo/"), sent) for args, sent in map(json.loads, lines)]
+
+    COMMENTED = ("issues/41/comments", dict(body=REPORT))
+    CLOSED = ("issues/41", dict(state="closed"))
+
+    def store_comments(self, *rows):
+        (self.base/"comments").write_text(json.dumps(
+            [dict(id=n, user=user and dict(id=user), body=body) for n, (user, body) in enumerate(rows, 1)]))
+
+    def test_close_comments_first(self):
+        self.assertEqual(self.call("github", self.CLOSE)["number"], 8)
+        self.assertEqual(self.writes(), [self.COMMENTED, self.CLOSED])
+
+    def test_close_comment_is_checked_before_any_write(self):
+        for value, category in (("BlueExample", "private_term"), ("", "invalid_input"), (" \n", "invalid_input"),
+                                (None, "invalid_input"), (["ok"], "invalid_input")):
+            result = self.call("github", dict(self.CLOSE, comment=value), False)
+            self.assertEqual(result["category"], category)
+        self.assertEqual(self.writes(), [])
+
+    def test_close_comment_keeps_close_conditions(self):
+        for item in (dict(number=41, state="open", pull_request={}), dict(number=41, state="closed"),
+                     dict(number=5, state="open")):
+            (self.base/"issue").write_text(json.dumps(item))
+            self.assertEqual(self.call("github", self.CLOSE, False)["category"], "issue_not_open")
+        (self.base/"issue").unlink()
+        folder = self.root/".git/gate-workflow-v2"
+        folder.mkdir(exist_ok=True)
+        (folder/"41.json").write_text(json.dumps(dict(phase="review")))
+        self.assertEqual(self.call("github", self.CLOSE, False)["category"], "use_gate_workflow")
+        self.assertEqual(self.writes(), [])
+
+    def test_close_comment_is_not_repeated_after_failed_close(self):
+        (self.base/"unapplied").touch()
+        self.assertEqual(self.call("github", self.CLOSE, False)["category"], "close_unconfirmed")
+        (self.base/"unapplied").unlink()
+        self.call("github", self.CLOSE)
+        self.assertEqual(self.writes(), [self.COMMENTED, self.CLOSED, self.CLOSED])
+
+    def test_close_comment_with_unknown_result(self):
+        # Nothing arrived: never close. The next run finds no comment and sends it.
+        for name in ("comment-lost", "comment-unapplied"):
+            (self.base/name).touch()
+        self.assertEqual(self.call("github", self.CLOSE, False)["category"], "comment_unconfirmed")
+        self.assertEqual(self.writes(), [self.COMMENTED])
+        (self.base/"comment-unapplied").unlink()
+        # It arrived and only the reply was lost: reading it back is enough to close.
+        self.call("github", self.CLOSE)
+        self.assertEqual(self.writes(), [self.COMMENTED, self.COMMENTED, self.CLOSED])
+
+    def test_close_comment_success_reply_still_needs_read_back(self):
+        (self.base/"comment-unapplied").touch()
+        self.assertEqual(self.call("github", self.CLOSE, False)["category"], "comment_unconfirmed")
+        self.assertEqual(self.writes(), [self.COMMENTED])
+
+    def test_close_comment_stops_when_comments_are_unclear(self):
+        (self.base/"comments-unreadable").touch()
+        self.call("github", self.CLOSE, False)
+        (self.base/"comments-unreadable").unlink()
+        (self.base/"issue").write_text(json.dumps(dict(number=41, state="open", comments=1)))
+        self.assertEqual(self.call("github", self.CLOSE, False)["category"], "comments_unverified")
+        self.assertEqual(self.writes(), [])
+
+    def test_close_comment_finds_own_copy_on_later_page(self):
+        self.store_comments(*[(5, "其他")]*120, (7, self.REPORT.strip().replace("\n", "\r\n")), (5, "後續"))
+        self.call("github", self.CLOSE)
+        self.assertEqual(self.writes(), [self.CLOSED])
+
+    def test_close_comment_ignores_copies_by_others(self):
+        self.store_comments((5, self.REPORT), (None, self.REPORT), (7, self.REPORT + "補充"))
+        self.call("github", self.CLOSE)
+        self.assertEqual(self.writes(), [self.COMMENTED, self.CLOSED])
+
+    def test_close_comment_allows_no_other_change(self):
+        for change in (dict(state="open"), dict(title="hello"), dict(body="hello")):
+            self.assertEqual(self.call("github", dict(self.CLOSE, **change), False)["category"], "use_gate_workflow")
+        self.call("github", dict(action="edit", number=41, comment="hello"), False)
+        self.call("github", dict(action="comment", number=41, body="hello", comment="hello"), False)
+        self.use_project_cli()
+        self.assertEqual(self.call("github", self.CLOSE, False)["category"], "invalid_fields")
+        self.assertEqual(self.writes(), [])
 
     def test_other_direct_writes_stay_blocked(self):
         for payload in (dict(action="issue", title="hi", body="hello"),

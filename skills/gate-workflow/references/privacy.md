@@ -32,7 +32,7 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
 | stage 後、commit 前 | `staged` 傳完整提交訊息的 JSON 字串。核對作者、提交者、暫存檔名及實際暫存內容。保持同一份訊息與暫存內容提交。 |
 | 檢查 Git 歷史或完整交付範圍 | `history` 或 `audit` 傳完整 SHA 的 JSON 字串。後者另查遠端。 |
 
-建單走[操作手冊](operations.md)的 `create`。issue 工作的推送、建立 PR 和結案只用 `deliver`。兩者會檢查後直接送出同一份資料。此 CLI 能直接寫入的只有下節兩項。不要改走其他工具繞過。
+建單走[操作手冊](operations.md)的 `create`。issue 工作的推送、建立 PR 和結案只用 `deliver`。兩者會檢查後直接送出同一份資料。此 CLI 能直接寫入的只有下節表列的動作。不要改走其他工具繞過。
 
 ## 直接推送與關單
 
@@ -41,7 +41,10 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
 | 動作 | 輸入 | 條件 |
 | --- | --- | --- |
 | `push` | `{"branch":"main","head":"完整 SHA"}` | 工作區乾淨，目前分支與 HEAD 等於輸入值。這份 clone 沒有未完成的工作紀錄，或未完成的都已暫停且沒有 `pending`、`pr`、`merged`。不收 `issue/*` 分支，也不能帶入本機或 GitHub 上這些分支尚未進遠端預設分支的提交 |
-| `github` | `{"action":"edit","number":41,"state":"closed"}` | 該 issue 沒有未完成的工作紀錄，遠端仍開啟且不是 PR。只改狀態，不收留言、標題、內文或重開。送出後回讀，確認已關閉才算成功 |
+| `github` | `{"action":"edit","number":41,"state":"closed"}` | 該 issue 沒有未完成的工作紀錄，遠端仍開啟且不是 PR。只改狀態，不收標題、內文或重開。送出後回讀，確認已關閉才算成功 |
+| `github` 附留言 | `{"action":"edit","number":41,"state":"closed","comment":"處理結果"}` | 條件同上。先檢查文字，留言並回讀確認後才關單。留言沒通過檢查時兩者都不送。不能單獨留言 |
+
+只有使用者明確要求留言時才附 `comment`。關單授權不等於留言授權，檢查通過也不等於授權。
 
 先核對待推送的每筆提交都在授權內，查明推送會觸發的部署。`push` 依下方範圍檢查後推送同一個 SHA，不強制推送。最後核對到推送結束期間鎖住本機 Gate。
 已取消的 issue 若把分支改名或移除，程式認不出那些提交，須人工核對來源。
@@ -53,6 +56,10 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
 - `unreleased_issue`：分支含未交付的 issue 提交。保留原分支，由使用者決定範圍。
 - `issue_not_open`：已關閉、編號不符或是 PR，先查遠端。
 - `close_unconfirmed`、`interrupted`：可能已經送出。先查遠端狀態，確認沒生效才重做。
+- `comments_unverified`：讀不齊既有留言，本次沒有留言也沒有關單。稍後重跑。
+- `comment_unconfirmed`：留言可能已送出，沒有關單。依下段處理。
+
+附留言時中斷或結果不明，先確認原程序已結束，再查遠端。issue 已關閉就不用重跑。仍開啟時，用同一份請求重跑。程式讀取全部留言，找到目前登入帳號留的相同文字就不再送，只補關單。比對只忽略換行格式與頭尾空白，所以不要改文字。遠端看不到留言，但無法確定是否送出時，先停下，不重跑。
 
 ## 推送範圍
 
