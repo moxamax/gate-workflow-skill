@@ -26,7 +26,7 @@
 ## 版本與限制
 
 - 新版使用一般 Markdown issue，適用同一 clone 的循序工作。詳見[技能入口](skills/gate-workflow/SKILL.md)、[操作手冊](skills/gate-workflow/references/operations.md)及[後續功能清單](docs/advanced-features.md)。
-- 新舊 CLI 和紀錄格式不相容。開始前先核對既有工作。新版不匯入舊票據，不自動改舊帳本或清理工作區。已直接合併且推送、只缺交付登記的舊單，經使用者明確授權可依[補登步驟](skills/gate-workflow/references/operations.md#補登舊版交付)處理。舊版有在途工作時先用原版處理，不並行混用。
+- 新舊 CLI 和紀錄格式不相容。開始前先核對既有工作。新版不匯入舊票據，不自動改舊帳本或清理工作區。已直接合併且推送、只缺交付登記的舊單，經使用者明確授權可依[補登步驟](skills/gate-workflow/references/legacy.md)處理。舊版有在途工作時先用原版處理，不並行混用。
 - 改寫前基準 `14819318aed4ca7daa986fb205cc2b0f99f33d16`。原始碼、舊指令與測試可從該提交查閱，例如 `git show 14819318aed4ca7daa986fb205cc2b0f99f33d16:README.md`。保留[歷史實測紀錄](docs/testing-history.md)。
 - 執行需要 Python 3.9 以上、Git、gh、GitHub.com origin 與 Unix 檔案鎖。公開檢查預設掃描完整歷史和可見的 GitHub 資料。舊內容也可能阻擋推送，詳見[範圍與差異模式](skills/gate-workflow/references/privacy.md)。
 - 程式檢查驗收回合、證據和版本是否相符。使用者授權由原始對話核對，驗收者身分由實際派送和回報紀錄核對。能任意改寫本機紀錄或直接發布的帳號仍可繞過這些檢查。
