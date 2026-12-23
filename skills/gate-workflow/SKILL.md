@@ -43,7 +43,7 @@ description: 使用者要探索需求、規劃 GitHub issue、開始或續作開
 - **何時清**：`phase` 為 `done`、已合併推送、issue 已關、原工作者與 B 都已結束，且驗收紀錄仍引用的證據已移到工作樹外並確認可讀。由工作目錄外的協調者執行。沒有協調者時，由目前對話停止該工作樹的作業後，從主工作區執行。清理失敗不改變交付結果。
 - **授權**：開始 issue 的授權已包含清理本單的本機工作樹與已合併的本機分支，不逐案再問。專案或使用者另有規定時從其規定。
 - **先核對**：工作樹與分支屬於本單。fetch 後用 `git merge-base --is-ancestor` 確認分支最新提交已在遠端預設分支，不能只靠 `git branch -d`，它也會放行只推到自己遠端分支的提交。用 `git status --short --untracked-files=all --ignored` 確認沒有未提交或需保留的未追蹤、忽略檔，因為 `git worktree remove` 會直接刪掉忽略檔。確認沒有使用中的程序、服務或其他工作依賴，Orca 移除時會停掉該工作樹的終端。任何一項不符或不確定，就保留並說明。
-- **移除**：不用強制選項。Orca 用 `orca worktree rm --worktree <確切 selector> --delete-branch`，其他環境用 `git worktree remove` 再 `git branch -d`。完成後回查工作樹與分支並回報。不動主工作目錄、共用分支與遠端分支，遠端分支依既有交付規則處理。
+- **移除**：不用強制選項。Orca 用 `orca worktree rm --worktree <確切 selector> --delete-branch`，其他環境用 `git worktree remove` 再 `git branch -d`。工作樹已不在、只剩本機分支時，依原紀錄核對歸屬，同樣確認最新提交已在遠端預設分支、沒有其他工作樹或工作在用，才用 `git branch -d`，失敗就保留並回報。完成後回查工作樹與分支並回報。不動主工作目錄、共用分支與遠端分支，遠端分支依既有交付規則處理。
 - **VM、測試副本、大型暫存、草稿與備份**：確認用途已結束且使用者同意刪除才清，關單本身不算同意。驗收證據與復原備份保留。
 
 ## 狀態卡
