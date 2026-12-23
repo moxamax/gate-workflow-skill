@@ -473,6 +473,27 @@ else:
         self.call("push", data)
         self.assertTrue(self.attempt.exists())
 
+    def test_direct_push_passes_paused_work_without_remote_effects(self):
+        self.git("branch", "-M", "main")
+        (self.base/"default-tip").write_text(self.git("rev-parse", "HEAD"))
+        folder = self.root/".git/gate-workflow-v2"
+        folder.mkdir()
+        record, held = folder/"41.json", dict(phase="deliver", hold="wait for user")
+        data = self.record_push()
+        for change in (dict(pending="push"), dict(pr=5), dict(merged="a"*40)):
+            record.write_text(json.dumps(dict(held, **change)))
+            self.assert_push_blocked(data, "use_gate_workflow")
+        record.write_text(json.dumps(held))
+        self.git("switch", "-qc", "issue/41")
+        self.git("commit", "--allow-empty", "-qm", "unfinished")
+        self.git("switch", "-qc", "topic")
+        self.assert_push_blocked(dict(branch="topic", head=self.git("rev-parse", "HEAD")), "unreleased_issue")
+        self.git("switch", "-q", "main")
+        close = dict(action="edit", number=41, state="closed")
+        self.assertEqual(self.call("github", close, False)["category"], "use_gate_workflow")
+        self.call("push", data)
+        self.assertTrue(self.attempt.exists())
+
     def test_direct_push_never_carries_issue_work(self):
         self.git("branch", "-M", "main")
         base = self.git("rev-parse", "HEAD")

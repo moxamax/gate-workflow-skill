@@ -1,6 +1,6 @@
 # 工作操作手冊
 
-一份 Git clone 一次處理一張 issue。使用 Python 3.9 以上、Unix 檔案鎖、Git、已登入 GitHub.com 的 gh。使用安裝版。維護技能原始碼時只在隔離測試中呼叫。
+一份 Git clone 同時只推進一張 issue，已暫停且沒有 PR 或待查遠端結果的單可以讓位。使用 Python 3.9 以上、Unix 檔案鎖、Git、已登入 GitHub.com 的 gh。使用安裝版。維護技能原始碼時只在隔離測試中呼叫。
 
 ## 讀取與核准
 
@@ -37,21 +37,21 @@ A 從實際派送紀錄與 B 的回報核對角色、repo、issue、round、base
 ```
 
 - **deliver** 傳 `{"issue":41,"worker":"a1"}`。有效 PASS 後自動核對驗收紀錄、受驗版本、人工確認與[公開前檢查](privacy.md)。merge 要求第一個工作區是乾淨的預設分支，HEAD 是受驗 base 或已快轉的 head。pr 推同 repo 分支，回 pr 後等指定人合併，再執行 deliver。關單前查遠端合併結果，回讀完成才算 done。
-- `manual_pending` 時不推送、不建 PR、不關單。建單時統一用 `## 人工確認` 與 `- [ ]`，不要把其他待辦放在該節。這項檢查只辨識約定的核取方塊，散文中的人工作業由 A 與 B 另行核對。使用者完成勾選後重核需求版本。
+- `manual_pending` 時不推送、不建 PR、不關單。建單時統一用 `## 人工確認` 與 `- [ ]`，不要把其他待辦放在該節。這項檢查只辨識約定的核取方塊，散文中的人工作業由 A 與 B 另行核對。使用者完成勾選後，用 `inspect` 核對，再依[恢復](#恢復)的 `reapprove` 登記。未全部勾完仍會停在這裡。
 
 ## 恢復
 
 | 動作 | 另加欄位與條件 |
 | --- | --- |
-| pause | reason 填停止原因。暫停保留階段 |
-| continue | decision 填原始對話中的解除決定與來源。不能藉此變更需求或跳過驗收 |
+| pause | reason 填停止原因。暫停保留階段。沒有 `pending`、`pr`、`merged` 時讓出位置，別張可以 start 或 restart |
+| continue | decision 填原始對話中的解除決定與來源。不能藉此變更需求或跳過驗收。另一張仍在推進時回 `another_active_issue` 並保留 hold，等它完成或暫停再試。恢復後若目標已前進，依下方 `integrate_target` 合入最新版並重驗 |
 | resume | worker 改用新識別，previous 填上次識別，exit_proof 填舊工具、子程序與工作均已停止的核實依據。沿用同 clone 同分支，路徑可變更。未查清時不接管，舊 worker 不能再寫入 |
-| reapprove | issue_changed 先用 inspect 核對標題、內文和受理的留言，取得核准後用 approval 記錄來源。合併前回開發重驗。若已合併，僅接受下方的結案確認 |
+| reapprove | issue_changed 先用 inspect 核對標題、內文和受理的留言，取得核准後用 approval 記錄來源。合併前若程式比對出唯一差異是 `## 人工確認` 標題下的 `- [ ]` 變成 `- [x]`，且有效 PASS 的 head、base 都沒變，就保留判定與交付階段。其他變動，或舊紀錄沒有比對欄位時，回開發重驗。若已合併，僅接受下方的結案確認 |
 | cancel | 使用者明確取消後，當前 worker 填 decision 和 exit_proof。可從主要工作區操作，保留檔案與紀錄，不代關 issue。先核對未知寫入，未合併的 PR 需另獲授權關閉 |
 | restart | 同 start，另取得新核准、全新 worker 及乾淨起點。限已取消工作，舊紀錄保留 |
 
-- `hold` 優先。舊回合尚未結束，先等原 B 或查證已停止，不重複派。人員更換不使 PASS 自動失效。版本變動、需求改動或失去可信證據時重驗。原驗收受阻回 develop，解除後再 submit。
-- `fetch_target` 或 `integrate_target` 先 fetch 預設分支，核實目標後合進工作分支並重測。PR 只認受驗 head 與目標，合併結果需等於 head，或第一個 parent 是 base 且整棵 tree 相同。合併前建議設分支保護要求同步。多筆 rebase 或目標已移動可能回 wrong_merge。先 fetch 核實，仍不符則保留 PR 與分支，由使用者確認外部狀態後走下方取消程序。
+- `hold` 優先。舊回合尚未結束，先等原 B 或查證已停止，不重複派。原 B 已結束但有程序缺失時，依[重派規則](reviewer.md#程序缺失重派一次)處理。人員更換不使 PASS 自動失效。版本變動、需求改動或失去可信證據時重驗。原驗收受阻回 develop，解除後再 submit。
+- `fetch_target` 或 `integrate_target` 先 fetch 預設分支，核實目標後合進工作分支，依影響範圍重測並重新送驗。PR 只認受驗 head 與目標，合併結果需等於 head，或第一個 parent 是 base 且整棵 tree 相同。合併前建議設分支保護要求同步。多筆 rebase 或目標已移動可能回 wrong_merge。先 fetch 核實，仍不符則保留 PR 與分支，由使用者確認外部狀態後走下方取消程序。
 - 網路中斷或 `pending` 時，先查遠端、確認原程序已結束，再用原 deliver 查帳。它會確認同一筆 push、PR 或關單是否已生效。只有已證實失敗且遠端未生效，才另填 `retry` 為目前 pending 的 push、pr 或 close，`proof` 填查證依據。結果不明不重送。主分支已快轉但推送失敗時不可丟棄本機提交。
 - `legacy_work` 表示舊版未交付或舊帳本缺失。先回原版本核對，禁止混跑。格式不相容的測試版工作不能直接交付。保留原本工作與紀錄，先查明原版本進度。
 

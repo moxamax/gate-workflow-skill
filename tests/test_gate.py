@@ -51,7 +51,7 @@ if "--input" in sys.argv:
             repo=dict(full_name="example/demo"), ref=payload["head"], sha=read("topic")),
             base=dict(ref=payload["base"])))
         result = read("pr")
-    elif url == "issues/41":
+    elif url in ("issues/41", "issues/42"):
         save("issue", dict(read("issue"), **payload))
         result = read("issue")
     else:
@@ -622,10 +622,204 @@ class GateTest(unittest.TestCase):
         self.assertFalse((self.base/"pushes").exists())
         self.write("issue", dict(issue, body=issue["body"].replace("[ ] 手機", "[x] 手機")))
         self.call("deliver", "issue_changed")
-        self.call("reapprove", approval="checked")
-        self.call("deliver", "wrong_phase")
-        self.verdict(self.call("submit", checks="again")["round"])
+        self.assertEqual(self.call("reapprove", approval="checked")["phase"], "deliver")
         self.assertEqual(self.call("deliver")["phase"], "done")
+
+    MANUAL = ("清單\n- [ ] 範圍\n## 人工確認\n說明\n- [ ] 手機\n### 桌面\n* [x] 視窗\n"
+              "```\n- [ ] 範例\n```\n## 其他\n- [ ] 工作")
+
+    def passed_with_manual(self, body=MANUAL, **options):
+        self.manual_issue = dict(self.read("issue"), body=body)
+        self.write("issue", self.manual_issue)
+        self.ledger = self.main/".git/gate-workflow-v2/41.json"
+        return self.verdict(self.submit(**options))
+
+    def edit_body(self, *pairs, **fields):
+        body = self.manual_issue["body"]
+        for old, new in pairs:
+            self.assertIn(old, body)
+            body = body.replace(old, new)
+        self.write("issue", dict(self.manual_issue, body=body, **fields))
+
+    def test_ticking_manual_boxes_keeps_the_pass(self):
+        self.passed_with_manual("## 人工確認\r\n- [ ] 手機\r\n1. [ ] 桌面\r\n")
+        before = json.loads(self.ledger.read_text())
+        self.edit_body(("[ ] 手機", "[x] 手機"))
+        self.call("reapprove", "missing_text", approval="")
+        self.call("reapprove", "new_approval_required", approval="request-1")
+        self.assertEqual(json.loads(self.ledger.read_text()), before)
+        result = self.call("reapprove", approval="phone checked")
+        self.assertEqual((result["phase"], result["round"]), ("deliver", before["reviews"][-1]["round"]))
+        self.assertNotIn("invalidated", result)
+        self.call("reapprove", "unchanged_scope", approval="again")
+        self.call("deliver", "manual_pending")
+        self.assertFalse((self.base/"pushes").exists())
+        self.edit_body(("[ ] 手機", "[x] 手機"), ("[ ]", "[X]"))
+        self.call("deliver", "issue_changed")
+        self.call("reapprove", approval="desktop checked")
+        after = json.loads(self.ledger.read_text())
+        self.assertEqual([r["approval"] for r in after["decisions"]], ["request-1", "phone checked"])
+        for key in ("verdict", "evidence", "dispatch", "reply", "head", "base"):
+            self.assertEqual(after["reviews"][-1][key], before["reviews"][-1][key])
+        self.assertEqual(self.call("deliver")["phase"], "done")
+
+    def test_other_scope_changes_still_invalidate_the_pass(self):
+        self.passed_with_manual()
+        saved = self.ledger.read_bytes()
+        tick = ("[ ] 手機", "[x] 手機")
+        comment = dict(id=1, user=self.read("owner"), body="new limit", updated_at="today")
+        self.write("comments", [comment])
+        for pairs, fields in [
+                ([tick], dict(title="新標題")), ([tick], dict(comments=1)), ([tick, ("說明", "新說明")], {}),
+                ([tick, ("[ ] 範圍", "[x] 範圍")], {}), ([tick, ("[ ] 工作", "[x] 工作")], {}),
+                ([tick, ("[ ] 範例", "[x] 範例")], {}), ([("[ ] 手機", "[x] 平板")], {}),
+                ([tick, ("[x] 視窗", "[ ] 視窗")], {}), ([tick, ("[x] 視窗", "[X] 視窗")], {}),
+                ([("- [ ] 手機\n", "")], {}), ([("- [ ] 手機", "- [ ] 手機\n- [x] 平板")], {}),
+                ([("[ ] 工作", "[x] 工作")], {})]:
+            with self.subTest(pairs=pairs, fields=fields):
+                self.ledger.write_bytes(saved)
+                self.edit_body(*pairs, **fields)
+                result = self.call("reapprove", approval="claimed as ticks only")
+                self.assertEqual((result["phase"], result["invalidated"]), ("develop", "scope_changed"))
+                self.call("deliver", "wrong_phase")
+        self.assertFalse((self.base/"pushes").exists())
+
+    def test_boxes_outside_a_plain_manual_section_need_review_again(self):
+        for body in ["```\n## 人工確認\n```\n- [ ] 工作", "<!--\n## 人工確認\n-->\n- [ ] 工作",
+                     "## 人工確認\n其他\n---\n- [ ] 工作", "## 非人工確認\n- [ ] 工作", "**人工確認**\n- [ ] 工作"]:
+            with self.subTest(body=body):
+                self.passed_with_manual(body)
+                self.edit_body(("[ ]", "[x]"))
+                self.assertEqual(self.call("reapprove", approval="ticked")["phase"], "develop")
+                self.ledger.unlink()
+                self.git("reset", "-q", "--hard", self.tip)
+
+    def test_ticks_do_not_keep_a_pass_for_another_version(self):
+        self.passed_with_manual()
+        saved = self.ledger.read_bytes()
+        self.edit_body(("[ ] 手機", "[x] 手機"))
+        def rejected():
+            self.ledger.write_bytes(saved)
+            self.assertEqual(self.call("reapprove", approval="ticked")["phase"], "develop")
+        (self.root/"unsaved").write_text("keep")
+        rejected()
+        (self.root/"unsaved").unlink()
+        self.commit("later")
+        rejected()
+        self.git("reset", "-q", "--hard", self.head)
+        self.write("tip", self.commit("other", self.main))
+        rejected()
+
+    def test_ticks_need_an_intact_pass_and_verified_editor(self):
+        self.passed_with_manual()
+        job = json.loads(self.ledger.read_text())
+        self.edit_body(("[ ] 手機", "[x] 手機"))
+        self.write("history", {"I141": dict(editor=dict(__typename="User", databaseId=8), lastEditedAt="today")})
+        self.call("reapprove", "untrusted_edit", approval="ticked")
+        (self.base/"history").unlink()
+        old = {k: v for k, v in job.items() if k != "checklist"}
+        changed = json.loads(json.dumps(job))
+        changed["reviews"][-1]["evidence"][0]["item"] = "different"
+        waiting = json.loads(json.dumps(job))
+        waiting["phase"] = "review"
+        waiting["reviews"][-1]["verdict"] = None
+        for record in (old, changed, waiting):
+            self.ledger.write_text(json.dumps(record))
+            result = self.call("reapprove", approval="ticked")
+            self.assertEqual((result["phase"], result["invalidated"]), ("develop", "scope_changed"))
+
+    def test_ticks_with_an_open_pr(self):
+        self.verdict(self.submit(method="pr"))
+        self.call("deliver")
+        self.write("issue", dict(self.read("issue"), body="## 人工確認\n- [ ] 手機"))
+        self.call("reapprove", approval="add check")
+        self.verdict(self.call("submit", checks="again")["round"])
+        ledger = self.main/".git/gate-workflow-v2/41.json"
+        saved = ledger.read_bytes()
+        self.write("issue", dict(self.read("issue"), body="## 人工確認\n- [x] 手機"))
+        self.assertEqual(self.call("reapprove", approval="ticked")["phase"], "deliver")
+        self.assertEqual(self.call("deliver")["pr"], 5)
+        ledger.write_bytes(saved)
+        pr = self.read("pr")
+        pr["head"]["sha"] = self.tip
+        self.write("pr", pr)
+        self.assertEqual(self.call("reapprove", approval="ticked")["phase"], "develop")
+
+    def second_issue(self):
+        self.first = self.root
+        self.root = self.base/"next"
+        self.git("worktree", "add", "-qb", "issue/42", str(self.root), "main", root=self.main)
+        self.write("issue", dict(self.read("issue"), number=42))
+
+    def switch(self, number, root):
+        self.root = root
+        self.write("issue", dict(self.read("issue"), number=number, state="open"))
+
+    def test_paused_work_yields_and_resumes_after_the_target_moves(self):
+        self.verdict(self.submit())
+        self.second_issue()
+        self.call("start", "another_active_issue", issue=42, **self.start)
+        self.root = self.first
+        self.call("pause", reason="wait for user")
+        second = self.base/"next"
+        self.root = second
+        self.call("start", issue=42, **self.start)
+        self.root = self.first
+        for action, args in [("submit", dict(checks="x")), ("deliver", {}), ("reapprove", dict(approval="x"))]:
+            self.call(action, "paused", **args)
+        self.call("continue", "another_active_issue", decision="answered")
+        self.assertEqual(self.call("status")["hold"], "wait for user")
+        self.worker = "replacement"
+        resumed = self.call("resume", previous="first", exit_proof="exit")
+        self.assertEqual(resumed["hold"], "wait for user")
+        self.call("continue", "another_active_issue", decision="answered")
+        self.worker = "first"
+        self.root = second
+        self.commit("second change")
+        token = self.call("submit", issue=42, checks="unit")["round"]
+        self.call("review", issue=42, **self.review_args(token))
+        self.assertEqual(self.call("deliver", issue=42)["phase"], "done")
+        self.worker = "replacement"
+        self.switch(41, self.first)
+        self.assertNotIn("hold", self.call("continue", decision="answered"))
+        result = self.call("deliver")
+        self.assertEqual((result["phase"], result["invalidated"]), ("develop", "version_changed"))
+        self.call("submit", "integrate_target", checks="rerun")
+        self.git("merge", "-qm", "integrate", "main")
+        self.verdict(self.call("submit", checks="rerun")["round"])
+        self.assertEqual(self.call("deliver")["phase"], "done")
+
+    def test_only_one_of_two_paused_works_can_continue(self):
+        self.call("start", **self.start)
+        self.call("pause", reason="first question")
+        self.second_issue()
+        self.call("start", issue=42, **self.start)
+        self.call("pause", issue=42, reason="second question")
+        self.root = self.first
+        self.call("continue", decision="answered")
+        self.root = self.base/"next"
+        self.call("continue", "another_active_issue", issue=42, decision="answered")
+        self.call("cancel", issue=42, decision="stop", exit_proof="ended")
+        self.worker = "new"
+        self.call("restart", "another_active_issue", issue=42, **dict(self.start, approval="again"))
+        self.worker = "first"
+        self.root = self.first
+        self.call("pause", reason="first question")
+        self.root = self.base/"next"
+        self.worker = "new"
+        self.call("restart", issue=42, **dict(self.start, approval="again"))
+
+    def test_paused_work_with_remote_effects_still_blocks(self):
+        self.call("start", **self.start)
+        self.call("pause", reason="wait")
+        ledger = self.main/".git/gate-workflow-v2/41.json"
+        job = json.loads(ledger.read_text())
+        self.second_issue()
+        for change in (dict(pending="push"), dict(pr=5), dict(merged=self.tip)):
+            ledger.write_text(json.dumps(dict(job, **change)))
+            self.call("start", "another_active_issue", issue=42, **self.start)
+        ledger.write_text(json.dumps(job))
+        self.call("start", issue=42, **self.start)
 
     def test_pending_manual_before_pr_close(self):
         self.verdict(self.submit(method="pr"))
@@ -785,6 +979,11 @@ class GateTest(unittest.TestCase):
     def test_reconcile_legacy(self):
         args = self.legacy_merge()
         self.call("start", "legacy_work", **self.start)
+        paused = self.main/".git/gate-workflow-v2/42.json"
+        paused.write_text(json.dumps(dict(phase="develop", hold="wait")))
+        self.call("start", "legacy_work", **self.start)
+        self.call("reconcile_legacy", "another_active_issue", **args)
+        paused.unlink()
         result = self.call("reconcile_legacy", **args)
         self.assertTrue(result["manual"])
         self.assertEqual(self.read("issue")["state"], "open")

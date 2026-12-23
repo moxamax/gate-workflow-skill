@@ -154,6 +154,38 @@ def digest(value):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def checklist(content):
+    # Bind all content except the marks of task boxes under a 人工確認 heading.
+    # Unusual markup leaves boxes bound, so ticking them still needs a new review.
+    body = content["body"]
+    lines = [] if re.search(r"<!--|<h[1-6]", body, re.I) else body.split("\n")
+    rest, marks, start, offset, depth, fence = [], "", 0, 0, 0, ""
+    for line in lines:
+        code = re.match(r"[\s>]*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})(.*)", line)
+        heading = re.match(r" {0,3}(#{1,6})\s(.*)", line)
+        box = re.match(r"\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s", line)
+        if fence:
+            if code and code[1].startswith(fence) and not code[2].strip():
+                fence = ""
+        elif code:
+            fence = code[1]
+        elif heading:
+            if len(heading[1]) <= depth:
+                depth = 0
+            if not depth and re.fullmatch(r"人工\s*確認|manual\s+confirmation", heading[2].strip(" \t\r#"), re.I):
+                depth = len(heading[1])
+        elif re.match(r" {0,3}(?:=+|-+)\s*$", line):
+            depth = 0
+        elif depth and box:
+            at = offset + box.start(1)
+            rest.append(body[start:at])
+            marks += body[at]
+            start = at + 1
+        offset += len(line) + 1
+    rest.append(body[start:])
+    return dict(rest=digest(dict(content, body=rest)), marks=marks)
+
+
 def read_issue(root, repo, number, expected, allow_closed):
     path = f"issues/{number}"
     item = read(root, repo, path)
@@ -201,6 +233,8 @@ def issue_version(root, repo, options, *, allow_closed=False, delivery=False, in
     if inspect:
         result.update(repo=repo, issue=number, state=item["state"], state_reason=item.get("state_reason"),
                       untrusted_data=content)
+    else:
+        result["checklist"] = checklist(content)
     return result
 
 
@@ -251,12 +285,20 @@ def check_legacy(folder):
 
 def idle(folder, reason):
     check_legacy(folder)
-    idle_v2(folder, reason)
+    yielded(folder, reason)
 
 
 def idle_v2(folder, reason):
     for path in folder.glob("*.json"):
         require(json.loads(path.read_text())["phase"] in ("done", "cancelled"), reason)
+
+
+def yielded(folder, reason, own=None):
+    # Paused work gives up its turn unless it may have remote effects to reconcile.
+    for path in folder.glob("*.json"):
+        job = json.loads(path.read_text())
+        require(path == own or job["phase"] in ("done", "cancelled") or
+                ("hold" in job and not any(k in job for k in ("pending", "pr", "merged"))), reason)
 
 
 def legacy_evidence(root, repo, data):
@@ -417,8 +459,7 @@ def review_digest(job, review):
     # Detect accidental edits between review and delivery. A checks the actual source.
     context = {k: job[k] for k in ("repo", "issue", "branch", "default", "method", "effects",
                                     "author", "reviewer", "scope", "requirements", "manual", "approval")}
-    if "trusted_user_id" in job:
-        context["trusted_user_id"] = job["trusted_user_id"]
+    context.update({k: job[k] for k in ("trusted_user_id", "checklist") if k in job})
     return digest([context, {k: v for k, v in review.items() if k != "digest"}])
 
 
@@ -427,6 +468,21 @@ def verified_pass(job):
     require(last["verdict"] == "PASS" and "invalidated" not in last, "missing_pass")
     require(last.get("digest") == review_digest(job, last), "review_changed")
     require(last["reviewer"] == job["reviewer"] != job["author"], "not_independent")
+
+
+def only_ticked(root, job, scope):
+    # Compare the stored and live issue. The caller's description of the change is never used.
+    old, new = job.get("checklist"), scope["checklist"]
+    if job["phase"] != "deliver" or not old or old["rest"] != new["rest"] or not all(
+            a == b or (a == " " and b in "xX") for a, b in zip(old["marks"], new["marks"])):
+        return False
+    last = job["reviews"][-1]
+    try:
+        verified_pass(job)
+        return (snapshot(root, job) == (last["head"], last["base"])
+                and ("pr" not in job or checked_pr(root, job)["state"] == "open"))
+    except Stop:
+        return False
 
 
 def transition(root, job, action, data):
@@ -459,9 +515,13 @@ def transition(root, job, action, data):
         require(scope["scope"] != job["scope"], "unchanged_scope")
         approval = text(data.get("approval"))
         require(approval != job["approval"], "new_approval_required")
+        keep = only_ticked(root, job, scope)
         job["decisions"].append(dict(approval=job["approval"], scope=job["scope"]))
         job.update(scope, approval=approval)
-        invalidate(job, "scope_changed")
+        if keep:
+            job["reviews"][-1]["digest"] = review_digest(job, job["reviews"][-1])
+        else:
+            invalidate(job, "scope_changed")
         return
     check_scope(root, job)
     head, base = snapshot(root, job)
@@ -742,6 +802,8 @@ def run(root, action, data):
                     save(path, job)
                     return view(job)
                 require(action in ("submit", "review", "pause", "continue", "reapprove"), "unknown_action")
+                if action == "continue":
+                    yielded(directory, "another_active_issue", path)
                 transition(root, job, action, data)
         save(path, job)
         return view(job)

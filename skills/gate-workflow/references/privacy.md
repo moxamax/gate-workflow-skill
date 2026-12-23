@@ -40,13 +40,13 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
 
 | 動作 | 輸入 | 條件 |
 | --- | --- | --- |
-| `push` | `{"branch":"main","head":"完整 SHA"}` | 工作區乾淨，目前分支與 HEAD 等於輸入值。這份 clone 沒有未完成的工作紀錄。不收 `issue/*` 分支，也不能帶入本機或 GitHub 上這些分支尚未進遠端預設分支的提交 |
+| `push` | `{"branch":"main","head":"完整 SHA"}` | 工作區乾淨，目前分支與 HEAD 等於輸入值。這份 clone 沒有未完成的工作紀錄，或未完成的都已暫停且沒有 `pending`、`pr`、`merged`。不收 `issue/*` 分支，也不能帶入本機或 GitHub 上這些分支尚未進遠端預設分支的提交 |
 | `github` | `{"action":"edit","number":41,"state":"closed"}` | 該 issue 沒有未完成的工作紀錄，遠端仍開啟且不是 PR。只改狀態，不收留言、標題、內文或重開。送出後回讀，確認已關閉才算成功 |
 
 先核對待推送的每筆提交都在授權內，查明推送會觸發的部署。`push` 依下方範圍檢查後推送同一個 SHA，不強制推送。最後核對到推送結束期間鎖住本機 Gate。
 已取消的 issue 若把分支改名或移除，程式認不出那些提交，須人工核對來源。
 
-- `use_gate_workflow`：有未完成的工作或動作不在上表。改用 [Gate 流程](operations.md)，不刪紀錄放行。
+- `use_gate_workflow`：有不能讓位的未完成工作，或動作不在上表。改用 [Gate 流程](operations.md)，不刪紀錄放行。
 - `legacy_work`：舊版帳本有未交付的工作或已缺失。依[恢復說明](operations.md#恢復)查證。
 - `busy`：另一個 Gate 動作執行中，等它結束。
 - `fetch_target`、`fetch_issue_branches`：本機缺遠端預設分支或 `issue/*` 分支的提交，先 `git fetch origin` 再查。
@@ -81,7 +81,7 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
   也停止。額外的警報介面未提供或無權查閱時標記 unavailable，回報未核對，不能寫成零警報。
 - 非零退出或結果不明時，不再發送、不清理。先查原請求和遠端狀態，避免重複發送。
   歷史內容命中憑證格式時，`object_id` 是本機 Git 物件編號。可私下比對 `git rev-list --objects "$head"` 的首欄，勿把清單或命中內容貼到對話或公開紀錄。
-  命中時只私下回報類別與受阻步驟，移除敏感內容後重驗。受驗版本改動要重新驗收。
+  命中時只私下回報類別與受阻步驟，移除敏感內容後重驗。明顯虛構的示範值依主檔處理，可用 `.invalid` 結尾的信箱等檢查接受的保留值。受驗版本改動要重新驗收。
   需要改寫歷史、強制推送或通知外部單位時另取授權。
 - 範圍限本技能的操作、指定提交歷史與 API 可見資料。無法攔截其他程式直接發布，也無法
   證明第三方快取、既有副本、外部附件及未列出的舊網址均已清除。
