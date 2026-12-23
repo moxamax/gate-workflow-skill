@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -97,7 +98,7 @@ else:
 print(json.dumps(result))
 '''
 GIT = r'''
-import json, os, sys
+import json, os, signal, sys, time
 from pathlib import Path
 base = Path(__file__).parent
 if "rev-list" in sys.argv and "--parents" in sys.argv:
@@ -111,6 +112,9 @@ elif "push" in sys.argv[1:]:
         print(sys.argv[-1], file=out)
     if (base/"failed").exists():
         sys.exit(1)
+    if (base/"interrupt").exists():
+        os.kill(os.getppid(), signal.SIGINT)
+        time.sleep(5)
     (base/("tip" if ref=="refs/heads/main" else "topic")).write_text(json.dumps(sha))
     if (base/"lost").exists():
         sys.exit(1)
@@ -281,6 +285,14 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.read("tip"), self.head)
         self.assertEqual(self.call("deliver")["phase"], "done")
         self.assertEqual(len((self.base/"pushes").read_text().splitlines()), 1)
+
+    def test_interrupted_push_keeps_the_pending_record(self):
+        self.verdict(self.submit())
+        (self.base/"interrupt").touch()
+        # A background shell ignores SIGINT. A handled signal resets to the default in the child.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        self.call("deliver", "interrupted")
+        self.assertEqual(self.call("status")["pending"], "push")
 
     def test_pr_and_lost_receipts(self):
         self.verdict(self.submit(method="pr"))

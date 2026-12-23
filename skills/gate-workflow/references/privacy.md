@@ -40,17 +40,19 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
 
 | 動作 | 輸入 | 條件 |
 | --- | --- | --- |
-| `push` | `{"branch":"main","head":"完整 SHA"}` | 工作區乾淨，目前分支與 HEAD 等於輸入值。這份 clone 沒有未完成的工作紀錄。不收 `issue/*` 分支，也不能帶入這些分支尚未進遠端預設分支的提交 |
-| `github` | `{"action":"edit","number":41,"state":"closed"}` | 該 issue 沒有未完成的工作紀錄，遠端仍開啟且不是 PR。只改狀態，不收留言、標題、內文或重開 |
+| `push` | `{"branch":"main","head":"完整 SHA"}` | 工作區乾淨，目前分支與 HEAD 等於輸入值。這份 clone 沒有未完成的工作紀錄。不收 `issue/*` 分支，也不能帶入本機或 GitHub 上這些分支尚未進遠端預設分支的提交 |
+| `github` | `{"action":"edit","number":41,"state":"closed"}` | 該 issue 沒有未完成的工作紀錄，遠端仍開啟且不是 PR。只改狀態，不收留言、標題、內文或重開。送出後回讀，確認已關閉才算成功 |
 
-先核對待推送的每筆提交都在授權內，查明推送會觸發的部署。`push` 依下方範圍檢查後推送同一個 SHA，不強制推送。
+先核對待推送的每筆提交都在授權內，查明推送會觸發的部署。`push` 依下方範圍檢查後推送同一個 SHA，不強制推送。最後核對到推送結束期間鎖住本機 Gate。
+已取消的 issue 若把分支改名或移除，程式認不出那些提交，須人工核對來源。
 
 - `use_gate_workflow`：有未完成的工作或動作不在上表。改用 [Gate 流程](operations.md)，不刪紀錄放行。
 - `legacy_work`：舊版帳本有未交付的工作或已缺失。依[恢復說明](operations.md#恢復)查證。
 - `busy`：另一個 Gate 動作執行中，等它結束。
-- `fetch_target`：本機缺遠端預設分支的提交，先 fetch 再查。
+- `fetch_target`、`fetch_issue_branches`：本機缺遠端預設分支或 `issue/*` 分支的提交，先 `git fetch origin` 再查。
 - `unreleased_issue`：分支含未交付的 issue 提交。保留原分支，由使用者決定範圍。
 - `issue_not_open`：已關閉、編號不符或是 PR，先查遠端。
+- `close_unconfirmed`、`interrupted`：可能已經送出。先查遠端狀態，確認沒生效才重做。
 
 ## 推送範圍
 

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -28,8 +29,13 @@ args = sys.argv[1:]
 flags = Path(__file__).parent
 if "--input" in args:
     with Path("write").open("a") as log:
-        print(json.dumps([args, json.load(sys.stdin)]), file=log)
-    print('{"number":8,"id":123}')
+        sent = json.load(sys.stdin)
+        print(json.dumps([args, sent]), file=log)
+    if args[3].endswith("/issues/41") and not (flags/"unapplied").exists():
+        (flags/"issue").write_text(json.dumps(dict(number=41, state=sent["state"])))
+    if (flags/"lost-reply").exists():
+        sys.exit(1)
+    print("" if (flags/"empty-reply").exists() else '{"number":8,"id":123}')
 elif args[3]=="graphql" and "object(oid:" in args[-1]:
     print(json.dumps(dict(data=dict(repository=dict(old0={} if Path("still-live").exists() else None)))))
 elif args[3]=="graphql":
@@ -265,10 +271,26 @@ else:
         real = str(shim.resolve())
         shim.unlink()
         shim.write_text("#!" + sys.executable + "\n" + r'''
-import json, os, sys
+import fcntl, json, os, signal, sys, time
 from pathlib import Path
+base = Path(__file__).parent
 if "push" in sys.argv[1:]:
-    Path(__file__).with_name("attempt").write_text(json.dumps(sys.argv[1:]))
+    lock = Path(sys.argv[sys.argv.index("-C")+1])/".git/gate-workflow-v2/lock"
+    if lock.exists():
+        try:
+            fcntl.flock(lock.open("a"), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            (base/"unlocked").touch()
+        except BlockingIOError:
+            pass
+    (base/"attempt").write_text(json.dumps(sys.argv[1:]))
+    if (base/"interrupt").exists():
+        os.kill(os.getppid(), signal.SIGINT)
+        time.sleep(5)
+elif "rev-list" in sys.argv[1:] and "--not" in sys.argv[1:] and (base/"broken").exists():
+    sys.exit(128)
+elif "ls-remote" in sys.argv[1:] and sys.argv[-1] == "refs/heads/issue/*":
+    if (base/"remote-issues").exists():
+        print((base/"remote-issues").read_text())
 elif "ls-remote" in sys.argv[1:]:
     print(Path(__file__).with_name("remote").read_text(), end="")
 else:
@@ -434,6 +456,7 @@ else:
         (self.base/"leak").unlink()
         self.assert_push_blocked(dict(data, approval="request"), "invalid_fields")
         self.assertEqual(self.call("push", data)["commits"], 1)
+        self.assertFalse((self.base/"unlocked").exists(), "Gate could start during the push")
         args = json.loads(self.attempt.read_text())
         self.assertEqual(args[-1], data["head"] + ":refs/heads/main")
         self.assertNotIn("--force", args)
@@ -468,6 +491,46 @@ else:
         head = self.git("rev-parse", "HEAD")
         self.call("push", dict(branch="main", head=head))
         self.assertEqual(json.loads(self.attempt.read_text())[-1], head + ":refs/heads/main")
+
+    def test_direct_push_finds_issue_work_outside_local_branches(self):
+        self.git("branch", "-M", "main")
+        base = self.git("rev-parse", "HEAD")
+        (self.base/"default-tip").write_text(base)
+        self.git("commit", "--allow-empty", "-qm", "unfinished")
+        data = self.record_push()
+        self.git("update-ref", "refs/remotes/origin/issue/41", data["head"])
+        self.assert_push_blocked(data, "unreleased_issue")
+        self.git("update-ref", "-d", "refs/remotes/origin/issue/41")
+        remote = self.base/"remote-issues"
+        remote.write_text(f"{data['head']}\trefs/heads/issue/41\n")
+        self.assert_push_blocked(data, "unreleased_issue")
+        remote.write_text(f"{'b'*40}\trefs/heads/issue/41\n")
+        self.assert_push_blocked(data, "fetch_issue_branches")
+        remote.write_text(f"{base}\trefs/heads/issue/41\n")
+        (self.base/"broken").touch()
+        self.assert_push_blocked(data, "check_or_operation_failed")
+        (self.base/"broken").unlink()
+        self.call("push", data)
+        self.assertTrue(self.attempt.exists())
+
+    def test_interrupted_push_hides_local_paths(self):
+        data = self.record_push()
+        (self.base/"interrupt").touch()
+        # A background shell ignores SIGINT. A handled signal resets to the default in the child.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        self.assertEqual(self.call("push", data, False), dict(stop="privacy_blocked", category="interrupted"))
+        self.assertTrue(self.attempt.exists())
+
+    def test_direct_close_requires_confirmation(self):
+        close = dict(action="edit", number=41, state="closed")
+        for flags in (["unapplied"], ["lost-reply"], ["empty-reply"], ["unapplied", "lost-reply"]):
+            for name in flags:
+                (self.base/name).touch()
+            self.assertEqual(self.call("github", close, False)["category"], "close_unconfirmed")
+            for name in flags:
+                (self.base/name).unlink()
+            (self.base/"issue").unlink(missing_ok=True)
+        self.assertEqual(len(self.post.read_text().splitlines()), 4)
 
     def test_direct_close_without_job(self):
         folder = self.root/".git/gate-workflow-v2"

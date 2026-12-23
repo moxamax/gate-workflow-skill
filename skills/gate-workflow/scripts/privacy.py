@@ -1,5 +1,5 @@
 """Check publication inputs locally. Never print a match or a private path."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import html
 import json
 from pathlib import Path
@@ -339,9 +339,10 @@ def push(root, repo, data, private, repository, guard, *, before_head=None, new_
         if remote_base(root, repo, target, new_branch_base) != base:
             raise Blocked("target_changed")
     verify(before_head or head)
-    guard(root, repo, data)
-    verify(head)
-    git(root, "push", "--no-follow-tags", "--recurse-submodules=no", "origin", head+":"+target)
+    # A guard may return a context, such as the Gate lock, that must cover the push itself.
+    with guard(root, repo, data) or nullcontext():
+        verify(head)
+        git(root, "push", "--no-follow-tags", "--recurse-submodules=no", "origin", head+":"+target)
     return counts
 
 
@@ -369,24 +370,51 @@ def gate_github(root, repo, action, data, number):
         item = gh_read(root, f"repos/{repo}/issues/{number}")
         if item["number"] != number or "pull_request" in item or item["state"] != "open":
             raise Blocked("issue_not_open")
-        yield
+        try:
+            yield
+            item = gh_read(root, f"repos/{repo}/issues/{number}")
+            confirmed = item["number"] == number and item["state"] == "closed"
+        except Exception:
+            confirmed = False
+        if not confirmed:
+            # The write may have landed. The caller reads the remote state before trying again.
+            raise Blocked("close_unconfirmed")
 
 
+def require_commit(root, sha, reason):
+    try:
+        git(root, "cat-file", "-e", sha)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            raise Blocked(reason)
+        raise
+
+
+def issue_tips(root):
+    # Local branches may be gone while the remote or its last fetched copy still holds the work.
+    known = git(root, "for-each-ref", "--format=%(objectname)", "refs/heads/issue/", "refs/remotes/origin/issue/")
+    live = git(root, "ls-remote", "--refs", "origin", "refs/heads/issue/*")
+    return sorted({line.split()[0].decode() for line in (known+live).splitlines() if line.strip()})
+
+
+@contextmanager
 def gate_push(root, repo, data):
     if data["branch"].startswith("issue/"):
         raise Blocked("use_gate_workflow")
     with gate_ledger(root) as (gate, folder):
         gate.idle(folder, "use_gate_workflow")
         # An ordinary branch must not carry commits that an issue branch has not delivered.
-        if git(root, "for-each-ref", "--format=%(refname)", "refs/heads/issue/"):
+        tips = issue_tips(root)
+        if tips:
             _, base = gate.target(root, repo)
-            try:
-                pending = git(root, "rev-list", "--branches=issue/*", "--not", base).splitlines()
-                proposed = git(root, "rev-list", data["head"], "--not", base).splitlines()
-            except subprocess.CalledProcessError:
-                raise Blocked("fetch_target")
+            require_commit(root, base, "fetch_target")
+            for tip in tips:
+                require_commit(root, tip, "fetch_issue_branches")
+            pending = git(root, "rev-list", *tips, "--not", base).splitlines()
+            proposed = git(root, "rev-list", data["head"], "--not", base).splitlines()
             if set(pending).intersection(proposed):
                 raise Blocked("unreleased_issue")
+        yield
 
 
 def gate_repository(root):
@@ -430,6 +458,10 @@ def main(repository, guard_github, guard_push):
         if isinstance(e, Blocked) and hasattr(e, "object_id"):
             result["object_id"] = e.object_id
         print(json.dumps(result))
+        return 1
+    except KeyboardInterrupt:
+        # A traceback would show private paths. A write in progress may have landed.
+        print(json.dumps(dict(stop="privacy_blocked", category="interrupted")))
         return 1
     return 0
 

@@ -762,3 +762,7 @@ if __name__ == "__main__":
             result["object_id"] = e.object_id
         print(json.dumps(result))
         sys.exit(1)
+    except KeyboardInterrupt:
+        # Keep the pending record and hide the traceback, which shows private paths.
+        print(json.dumps(dict(stop="interrupted")))
+        sys.exit(1)
