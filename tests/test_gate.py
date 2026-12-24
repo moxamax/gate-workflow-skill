@@ -104,6 +104,8 @@ base = Path(__file__).parent
 if "rev-list" in sys.argv and "--parents" in sys.argv:
     (base/"range").write_text(sys.argv[-1])
 if "ls-remote" in sys.argv[1:]:
+    if "HEAD" in sys.argv:
+        print(json.loads((base/"tip").read_text())+"\tHEAD")
     if (base/"topic").exists():
         print(json.loads((base/"topic").read_text())+"\t"+sys.argv[-1])
 elif "push" in sys.argv[1:]:
@@ -382,6 +384,14 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.call("deliver")["pr"], 5)
         self.assertEqual((self.base/"range").read_text(), self.tip+".."+self.head)
         self.assertFalse((self.base/"full-audit").exists())
+
+    def test_delivery_lists_unreadable_files(self):
+        self.call("start", **self.start)
+        (self.root/"photo").write_bytes(b"photo\0")
+        self.git("add", "--", "photo")
+        self.head = self.commit("photo")
+        self.verdict(self.call("submit", checks="unit")["round"])
+        self.assertEqual(self.call("deliver")["unread_files"], ["photo"])
 
     def test_malformed_input_is_redacted(self):
         self.call("start", "wrong_method", **dict(self.start, method={"bad": 1}))

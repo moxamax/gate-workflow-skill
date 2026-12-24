@@ -56,11 +56,12 @@ elif args[3]=="graphql":
     nodes = [node, node] if (flags/"leak").exists() else [node]
     print(json.dumps(dict(data=dict(nodes=nodes))))
 elif args[3]=="repos/example/demo":
-    if (flags/"dirty-during-audit").exists():
-        Path("changed").touch()
-    if (flags/"move").exists():
-        (flags/"remote").write_text((flags/"move").read_text())
-    print('{"full_name":"example/demo","visibility":"public","default_branch":"main"}')
+    if (flags/"offline").exists():
+        sys.exit(1)
+    visibility = (flags/"visibility").read_text() if (flags/"visibility").exists() else "public"
+    print(json.dumps(dict(full_name="example/demo", visibility=visibility, default_branch="main")))
+    if (flags/"turns-public").exists():
+        (flags/"visibility").write_text("public")
 elif args[3].endswith("/commits/main"):
     print(json.dumps(dict(sha=(flags/"default-tip").read_text())))
 elif args[3].endswith("/pulls/41"):
@@ -80,8 +81,13 @@ elif "issues/comments" in args[3] and (flags/"leak").exists():
     print('[{"node_id":"Y","body":"BlueExample"}]')
 elif "/issues?" in args[3]:
     print('[{"node_id":"X", "body":"ok"}]')
-elif "secret-scanning" in args[3] and (flags/"alert").exists():
-    print('[{"state":"open"}]')
+elif "secret-scanning" in args[3]:
+    # The last read of every audit.
+    if (flags/"dirty-during-audit").exists():
+        Path("changed").touch()
+    if (flags/"move").exists():
+        (flags/"remote").write_text((flags/"move").read_text())
+    print('[{"state":"open"}]' if (flags/"alert").exists() else "[]")
 else:
     print("[]")
 ''')
@@ -179,9 +185,12 @@ else:
         self.assertFalse(self.post.exists())
         self.assertEqual(self.call("github", dict(pr, head="maintenance"))["number"], 8)
 
+    # Passes the checksum. Split so this file can be published.
+    CARD = "4539 1488" + " 0343 6467"
+
     def test_github_blocks_and_redacts(self):
         for value in ["PersonZero", "BlueExample", "%42lueExample", "Someone"+"@mail.test",
-                      "/Us"+"ers/other/repo", "ctx_"+"123456789", "ghp_"+"t"*32]:
+                      "/Us"+"ers/other/repo", "ghp_"+"t"*32, self.CARD]:
             payload = dict(action="comment", number=1, body=value)
             result = self.call("github", payload, False)
             self.assertEqual(result["stop"], "privacy_blocked")
@@ -262,6 +271,7 @@ else:
         self.assertFalse(self.post.exists())
 
     def test_audit_checks_live_edits_and_alerts(self):
+        self.record_push()
         head = self.git("rev-parse", "HEAD")
         for marker in [self.base/"leak", self.base/"revision", self.base/"alert"]:
             marker.touch()
@@ -272,6 +282,7 @@ else:
         self.assertFalse(self.post.exists())
 
     def test_audit_rechecks_removed_commits_when_configured(self):
+        self.record_push()
         head = self.git("rev-parse", "HEAD")
         self.terms.with_name("removed-commits.txt").write_text("a"*40+"\n")
         (self.root/"still-live").touch()
@@ -279,12 +290,182 @@ else:
         (self.root/"still-live").unlink()
         self.assertEqual(self.call("audit", head)["unresolved_old_commits"], 1)
 
-    def test_binary_and_credential_files_need_review(self):
-        for name, value in (("photo", b"abc\0x"), (".env", b"value")):
-            (self.root/name).write_bytes(value)
-            self.git("add", "--", name)
-            self.call("staged", "ok", False)
-            self.git("rm", "--cached", "-q", "--", name)
+    def stage(self, name, value):
+        (self.root/name).write_bytes(value)
+        self.git("add", "--", name)
+
+    def test_unreadable_files_are_listed(self):
+        self.stage("photo", b"abc\0x")
+        self.stage("big5", "中文".encode("big5"))
+        self.stage("note", "正常\ufffd".encode())
+        self.stage("mixed", "正常\ufffd".encode() + "中文".encode("big5"))
+        self.assertEqual(self.call("staged", "ok")["unread_files"], ["big5", "mixed", "photo"])
+        self.git("commit", "-qm", "files")
+        self.assertEqual(sorted(self.call("history", self.git("rev-parse", "HEAD"))["unread_files"]),
+                         ["big5", "mixed", "photo"])
+        self.stage("big5", "中文".encode("big5") + b" BlueExample")
+        self.assertEqual(self.call("staged", "ok", False)["category"], "private_term")
+
+    def test_unreadable_identity_is_blocked(self):
+        with (self.root/".git/config").open("ab") as config:
+            config.write(b"[user]\n\tname = " + "中文".encode("big5") + b"\n")
+        self.assertEqual(self.call("staged", "ok", False)["category"], "unreadable_identity")
+
+    def test_credential_files_are_blocked_everywhere(self):
+        self.stage(".env", b"value")
+        for visibility in ("public", "private"):
+            (self.base/"visibility").write_text(visibility)
+            self.assertEqual(self.call("staged", "ok", False)["category"], "restricted_filename")
+
+    def test_card_numbers(self):
+        digits = self.CARD.replace(" ", "")
+        for value in (self.CARD, digits, self.CARD.replace(" ", "-"), f"卡號{digits}，到期 12/28", self.CARD + " 123",
+                      "3700 000000" + " 00002", "62220202" + "00012349"):
+            self.assertEqual(self.call("check", value, False)["category"], "card_number", value)
+        for value in (digits[:-1] + "8", "a" + digits, "0." + digits, "4111 1111 1111 1111", "3714 496353 98431",
+                      "2200000000000004", "1766534400000"):
+            self.assertTrue(self.call("check", value)["ok"], value)
+
+    def test_code_that_reads_secrets_is_not_a_secret(self):
+        for value in ('api_key = os.environ.get("SERVICE_KEY")', 'api_key = os.environ.get("SERVICE_KEY", "")',
+                      'Client(api_key=os.environ["SERVICE_KEY"])', "password: process.env.DB_PASSWORD",
+                      "{ password: process.env.DB_PASSWORD, host: 'db.internal.example' }",
+                      "apiKey: process.env.SERVICE_KEY!,", "access_token = get_access_token()",
+                      "/tmp/build/output.log", "ctx_123456789", "user@example.com",
+                      'password: process.env.DB_PASSWORD,\n"/assets/images/logo"'):
+            self.assertTrue(self.call("check", value)["ok"], value)
+
+    def test_literal_secrets_next_to_code_are_blocked(self):
+        # Split so this file can be published.
+        secret, key, auth = "abcdefgh" + "12345678", "pass" + "word", "author" + "ization"
+        for value in (f'{key} = "{secret}"', f"{key}={secret}", f'{key} = "{secret}("',
+                      f"{key}={secret}(prod)", f"{auth}: Bearer {secret}", f"{auth}: Bearer {secret}(x)",
+                      f'{key} = process.env.DB_PASSWORD || "{secret}"', f"{key} = process.env.DB_PASSWORD || `{secret}`",
+                      f'{key} = process.env.DB_PASSWORD\n  || "{secret}"', f'{key} = process.env.PW || "{secret}"',
+                      f'{auth} = process.env.AUTH || "Bearer {secret}"',
+                      f'{key} = os.environ.get("KEY", "{secret}!")', f'{key} = os.environ.get("KEY", default="{secret}")',
+                      f'{key} = os.environ.get(\n  "KEY",\n  "{secret}",\n)', f'{key} = os.getenv("KEY", "{secret}")',
+                      f'{key} = os.getenv("KEY") or b"{secret}"', f'{key} = os.environ["KEY"] or "{secret}"',
+                      f'{key} = config.get("KEY", "{secret}")', f'{key} = base64.b64decode("{secret}")'):
+            self.assertEqual(self.call("check", value, False)["category"], "credential", value)
+        self.assertEqual(self.call("check", "someone@" + "notexample.com", False)["category"], "email")
+
+    def test_allowed_values_cover_only_themselves(self):
+        address = "service@" + "shop.test"
+        self.assertEqual(self.call("check", address, False)["category"], "email")
+        self.terms.with_name("allowed-public.txt").write_text(address + "\nBlue\nghp_" + "t"*32 + "\n")
+        self.assertTrue(self.call("check", f"客服信箱 {address}。")["ok"])
+        for value, category in (("x" + address, "email"), (address + ".tw", "email"), ("BlueExample", "private_term"),
+                                ("ghp_" + "t"*32, "credential")):
+            self.assertEqual(self.call("check", value, False)["category"], category)
+
+    def test_private_repository_checks_only_secrets(self):
+        personal = "BlueExample someone" + "@mail.test"
+        (self.base/"visibility").write_text("private")
+        self.git("config", "user.email", "someone" + "@mail.test")
+        self.stage("BlueExample", personal.encode())
+        self.assertTrue(self.call("staged", personal)["ok"])
+        for value, category in (("ghp_" + "t"*32, "credential"), (self.CARD, "card_number")):
+            self.assertEqual(self.call("check", value, False)["category"], category)
+            self.assertEqual(self.call("staged", value, False)["category"], category)
+        # Preparing to publish uses the public rules while the repository is still private.
+        self.record_push()
+        self.assertEqual(self.call("audit", self.git("rev-parse", "HEAD"))["commits"], 1)
+        self.git("commit", "-qm", "personal")
+        for action in ("history", "audit"):
+            self.assertIn(self.call(action, self.git("rev-parse", "HEAD"), False)["category"], ("email", "private_term"))
+
+    def test_unconfirmed_visibility_uses_public_rules(self):
+        for name, value in (("visibility", "internal"), ("offline", "")):
+            (self.base/name).write_text(value)
+            self.assertEqual(self.call("check", "BlueExample", False)["category"], "private_term")
+            (self.base/name).unlink()
+
+    def marker(self):
+        return subprocess.run(["git", "config", "--local", "gateworkflow.incrementalRepo"], cwd=self.root,
+                              env=self.env, capture_output=True, text=True).stdout.strip()
+
+    def test_first_public_push_audits_everything_once(self):
+        self.stage("old", b"BlueExample")
+        self.git("commit", "-qm", "old")
+        data = self.record_push()
+        remote = self.base/"remote"
+        remote.write_text("")
+        (self.base/"visibility").write_text("private")
+        self.assertEqual(self.call("push", data)["commits"], 2)
+        self.assertEqual(self.marker(), "")
+        remote.write_text(f"{data['head']}\trefs/heads/{data['branch']}\n")
+        self.attempt.unlink()
+        # Turning public is noticed on the next push, even when the new commit is clean.
+        (self.base/"visibility").write_text("public")
+        self.git("commit", "--allow-empty", "-qm", "clean")
+        data["head"] = self.git("rev-parse", "HEAD")
+        self.assert_push_blocked(data, "private_term")
+        self.assertEqual(self.marker(), "")
+        self.terms.write_text("SomethingElse\n")
+        self.assertEqual(self.call("push", data)["commits"], 3)
+        self.assertEqual(self.marker(), "example/demo")
+        (self.base/"leak").touch()
+        self.assertEqual(self.call("push", data)["commits"], 1)
+        # A stay in private forgets the audit.
+        (self.base/"visibility").write_text("private")
+        self.call("push", data)
+        self.assertEqual(self.marker(), "")
+
+    def test_first_public_push_reads_every_remote_branch_and_tag(self):
+        main = self.git("branch", "--show-current")
+        self.git("switch", "-qc", "side")
+        self.stage("old", b"BlueExample")
+        self.git("commit", "-qm", "old")
+        side = self.git("rev-parse", "HEAD")
+        self.git("tag", "-am", "release", "v1")
+        tag = self.git("rev-parse", "v1")
+        self.git("switch", "-q", main)
+        data = self.record_push()
+        remote = self.base/"remote"
+        for row in (f"{side}\trefs/heads/side\n", f"{tag}\trefs/tags/v1\n"):
+            remote.write_text(row)
+            self.assert_push_blocked(data, "private_term")
+            self.assertEqual(self.call("audit", data["head"], False)["category"], "private_term")
+        remote.write_text(f"{'b'*40}\trefs/heads/side\n")
+        self.assert_push_blocked(data, "fetch_target")
+        self.assertEqual(self.marker(), "")
+        self.terms.write_text("SomethingElse\n")
+        remote.write_text(f"{tag}\trefs/tags/v1\n")
+        self.assertEqual(self.call("push", data)["commits"], 2)
+
+    def test_refused_push_does_not_record_an_audit(self):
+        folder = self.root/".git/gate-workflow-v2"
+        folder.mkdir()
+        (folder/"41.json").write_text(json.dumps(dict(phase="review")))
+        self.assert_push_blocked(self.record_push(), "use_gate_workflow")
+        self.assertEqual(self.marker(), "")
+
+    def test_push_stops_when_the_repository_turns_public(self):
+        (self.base/"visibility").write_text("private")
+        (self.base/"turns-public").touch()
+        self.assert_push_blocked(self.record_push(), "target_changed")
+
+    def test_private_push_blocks_new_secrets(self):
+        (self.base/"visibility").write_text("private")
+        self.stage("note", b"ghp_" + b"t"*32)
+        self.git("commit", "-qm", "secret")
+        data = self.record_push()
+        (self.base/"remote").write_text("")
+        self.assertEqual(self.call("push", data, False)["category"], "credential")
+        self.assertFalse(self.attempt.exists())
+
+    def test_new_branch_starts_from_the_remote_default(self):
+        base = self.incremental()
+        self.git("switch", "-qc", "topic")
+        self.git("commit", "--allow-empty", "-qm", "clean")
+        data = self.record_push()
+        (self.base/"remote").write_text(f"{base}\tHEAD\n{'c'*40}\trefs/other/refs/heads/topic\n")
+        result = self.call("push", data)
+        self.assertEqual((result["base"], result["commits"]), (base, 1))
+        (self.base/"remote").write_text(f"{'b'*40}\tHEAD\n")
+        self.attempt.unlink()
+        self.assert_push_blocked(data, "fetch_target")
 
     def record_push(self):
         shim = self.base / "git"
@@ -312,7 +493,8 @@ elif "ls-remote" in sys.argv[1:] and sys.argv[-1] == "refs/heads/issue/*":
     if (base/"remote-issues").exists():
         print((base/"remote-issues").read_text())
 elif "ls-remote" in sys.argv[1:]:
-    print(Path(__file__).with_name("remote").read_text(), end="")
+    remote = base/"remote"
+    print(remote.read_text() if remote.exists() else "", end="")
 else:
     os.execv(REAL, ["git", *sys.argv[1:]])
 '''.replace("REAL", repr(real)))
@@ -389,7 +571,7 @@ else:
         self.incremental()
         (self.root/"photo").write_bytes(b"other\0")
         self.git("commit", "-qam", "change")
-        self.assert_push_blocked(self.record_push(), "binary_needs_review")
+        self.assertEqual(self.call("push", self.record_push())["unread_files"], ["photo"])
 
     def test_incremental_checks_merge_history(self):
         self.incremental()
@@ -412,10 +594,13 @@ else:
         remote = self.base/"remote"
         (self.base/"move").write_text(remote.read_text().replace(base, data["head"]))
         self.assert_push_blocked(data, "target_changed")
+        (self.base/"move").unlink()
+        # Without a usable starting point or an audit of this very repository, everything is read.
         remote.write_text("")
-        self.assert_push_blocked(data, "unknown_remote_base")
+        self.assert_push_blocked(data, "private_term")
+        remote.write_text(f"{base}\trefs/heads/{data['branch']}\n")
         self.git("config", "--local", "gateworkflow.incrementalRepo", "example/other")
-        self.assert_push_blocked(data, "wrong_repository")
+        self.assert_push_blocked(data, "private_term")
 
     def test_incremental_rejects_divergence(self):
         self.incremental()

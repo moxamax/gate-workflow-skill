@@ -381,8 +381,9 @@ def reconcile_legacy(root, repo, folder, data):
 def create_issue(root, repo, data):
     payload = dict(action="issue", title=text(data["title"]), body=text(data["body"]))
     message = dict(action="create", repo=repo, approval=text(data.get("approval")), payload=payload)
-    private = privacy.terms(root)
-    privacy.check_issues(root, [payload])
+    private = privacy.outgoing(root, repo)
+    for value in (payload["title"], payload["body"]):
+        privacy.check(value, private)
     with workspace(root) as folder:
         check_legacy(folder)
         marker = folder / ("create-" + digest(message))
@@ -411,7 +412,7 @@ def view(job):
     if job["reviews"]:
         last = job["reviews"][-1]
         result.update({k: last[k] for k in ("round", "head", "base", "verdict", "invalidated") if k in last})
-    for key in ("hold", "pr", "pending", "merged", "trusted_user_id"):
+    for key in ("hold", "pr", "pending", "merged", "trusted_user_id", "unread_files"):
         if key in job:
             result[key] = job[key]
     return result
@@ -590,10 +591,10 @@ def publish(root, job, path):
             git(checkout, "merge", "--ff-only", last["head"])
         intend(path, job, "push")
 
-    privacy.push(checkout, job["repo"], dict(head=last["head"], branch=branch),
-                 privacy.terms(checkout), repository, before_push,
-                 before_head=git(checkout, "rev-parse", "HEAD") if direct else None,
-                 new_branch_base=None if direct else last["base"])
+    counts = privacy.push(checkout, job["repo"], dict(head=last["head"], branch=branch),
+                          privacy.outgoing(checkout, job["repo"]), repository, before_push,
+                          before_head=git(checkout, "rev-parse", "HEAD") if direct else None)
+    job["unread_files"] = counts["unread_files"]
 
 
 def pull_request(root, job, path):
@@ -615,7 +616,7 @@ def pull_request(root, job, path):
                 intend(path, job, "pr")
                 yield
 
-            created = privacy.github(root, repo, payload, privacy.terms(root), before_pr)
+            created = privacy.github(root, repo, payload, privacy.outgoing(root, repo), before_pr)
             job["pr"] = created["number"]
         else:
             require(len(rows) == 1, "ambiguous_pr")
@@ -676,7 +677,7 @@ def close_issue(root, job, path):
             yield
 
         privacy.github(root, repo, dict(action="edit", number=number, state="closed"),
-                       privacy.terms(root), before_close)
+                       privacy.outgoing(root, repo), before_close)
         item = read(root, repo, f"issues/{number}")
     require(item["number"] == number and item["state"] == "closed", "close_unconfirmed")
     check_scope(root, job, delivery=True, allow_closed=True)
