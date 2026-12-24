@@ -70,7 +70,7 @@ LOCAL_PATH = re.compile(r"(?<![a-z0-9_.])(?:/(?:users|home)/|[a-z]:[\\/]users[\\
 READS_SECRET = (
     r"""(?:os\.environ\[["'][\w.-]+["']\]|os\.(?:environ\.get|getenv)\(["'][\w.-]+["'](?:, ?(?:""|''|none))?\)"""
     r"""|(?:process|import\.meta)\.env(?:\.\w+|\[["'][\w.-]+["']\])!?|[a-z_.]+\([\w., ]*\))"""
-    r"""[ \t]*(?:[;,)}\]"'#]|//|\Z|\r?\n(?!\s*(?:[|?.+]|(?:or|if|else)\b)))""")
+    r"""[ \t]*(?:[;,)}\]"']|(?:(?:#|//)[^\n]*)?(?:\Z|\r?\n(?!\s*(?:[|?.+]|(?:or|if|else)\b))))""")
 CREDENTIAL = re.compile(
     r"(?:gh[pousr]_|github_pat_|(?<![a-z0-9])sk-|sk_live_|rk_live_|xox[bpars]-|glpat-|npm_|"
     r"(?:akia|asia)(?=[a-z0-9])|aiza|ya29\.)[\w-]{12,}|-----begin (?:[a-z0-9 ]+ )?private key-----"
@@ -79,7 +79,7 @@ CREDENTIAL = re.compile(
     r"""["']?\s*[:=]\s*(?:(?!""" + READS_SECRET + r""")["']?(?:bearer\s+)?[a-z0-9_/+=.-]{12,}"""
     # A literal fallback next to a short lookup, which the length above does not reach.
     r"""|(?:os\.getenv|[\w.]+\.get)\(\s*["'][^"'\n]{1,80}["'],\s*(?:default\s*=\s*)?b?["'`][^\s"'`]{12,}["'`]"""
-    r"""|(?:os\.|process\.env|import\.meta\.env)[^\n;,]{0,80}\s*(?:\|\||\?\?|\?:|\bor\b|\belse\b)\s*"""
+    r"""|(?:os\.|process\.env|import\.meta\.env)(?:[^()\n;,]|\([^)\n]{0,80}\)){0,80}\s*(?:\|\||\?\?|\?:|\bor\b|\belse\b)\s*"""
     r"""\(?b?["'`](?:bearer\s+)?[^\s"'`]{12,}["'`])""")
 # Visa, Mastercard, JCB, Discover, UnionPay and Amex, written together or in their usual groups.
 CARD = re.compile(r"(?<![a-z0-9])(?<!\d\.)(?:(?:4\d{3}|5[1-5]\d\d|2(?:22[1-9]|2[3-9]\d|[3-6]\d\d|7[01]\d|720)|35\d\d"

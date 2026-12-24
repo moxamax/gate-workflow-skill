@@ -332,7 +332,8 @@ else:
                       "{ password: process.env.DB_PASSWORD, host: 'db.internal.example' }",
                       "apiKey: process.env.SERVICE_KEY!,", "access_token = get_access_token()",
                       "/tmp/build/output.log", "ctx_123456789", "user@example.com",
-                      'password: process.env.DB_PASSWORD,\n"/assets/images/logo"'):
+                      'password: process.env.DB_PASSWORD,\n"/assets/images/logo"',
+                      "access_token = get_access_token()  # cached\nother = 1"):
             self.assertTrue(self.call("check", value)["ok"], value)
 
     def test_literal_secrets_next_to_code_are_blocked(self):
@@ -346,6 +347,9 @@ else:
                       f'{key} = os.environ.get("KEY", "{secret}!")', f'{key} = os.environ.get("KEY", default="{secret}")',
                       f'{key} = os.environ.get(\n  "KEY",\n  "{secret}",\n)', f'{key} = os.getenv("KEY", "{secret}")',
                       f'{key} = os.getenv("KEY") or b"{secret}"', f'{key} = os.environ["KEY"] or "{secret}"',
+                      f'{key} = os.getenv("KEY", "") or "{secret}"', f'{key} = os.getenv("KEY", None) or "{secret}"',
+                      f'{key} = get_db_secret()  # note\n  or "{secret}"',
+                      f'{key} = process.env.DB_PASSWORD // note\n  || "{secret}"',
                       f'{key} = config.get("KEY", "{secret}")', f'{key} = base64.b64decode("{secret}")'):
             self.assertEqual(self.call("check", value, False)["category"], "credential", value)
         self.assertEqual(self.call("check", "someone@" + "notexample.com", False)["category"], "email")
