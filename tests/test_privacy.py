@@ -786,7 +786,8 @@ else:
         lines = self.post.read_text().splitlines() if self.post.exists() else []
         return [(args[3].removeprefix("repos/example/demo/"), sent) for args, sent in map(json.loads, lines)]
 
-    COMMENTED = ("issues/41/comments", dict(body=REPORT))
+    NOTE = "> 🤖 由 agent 代發，內容經本人在對話中同意\n\n"
+    COMMENTED = ("issues/41/comments", dict(body=NOTE + REPORT))
     CLOSED = ("issues/41", dict(state="closed"))
 
     def store_comments(self, *rows):
@@ -848,12 +849,13 @@ else:
         self.assertEqual(self.writes(), [])
 
     def test_close_comment_finds_own_copy_on_later_page(self):
-        self.store_comments(*[(5, "其他")]*120, (7, self.REPORT.strip().replace("\n", "\r\n")), (5, "後續"))
+        self.store_comments(*[(5, "其他")]*120, (7, (self.NOTE + self.REPORT).strip().replace("\n", "\r\n")), (5, "後續"))
         self.call("github", self.CLOSE)
         self.assertEqual(self.writes(), [self.CLOSED])
 
     def test_close_comment_ignores_copies_by_others(self):
-        self.store_comments((5, self.REPORT), (None, self.REPORT), (7, self.REPORT + "補充"))
+        self.store_comments((5, self.NOTE + self.REPORT), (None, self.NOTE + self.REPORT),
+                            (7, self.NOTE + self.REPORT + "補充"))
         self.call("github", self.CLOSE)
         self.assertEqual(self.writes(), [self.COMMENTED, self.CLOSED])
 
@@ -866,11 +868,54 @@ else:
         self.assertEqual(self.call("github", self.CLOSE, False)["category"], "invalid_fields")
         self.assertEqual(self.writes(), [])
 
+    COMMENT = dict(action="comment", number=41, body=REPORT)
+
+    def test_direct_comment_is_marked_and_leaves_issue_open(self):
+        self.assertEqual(self.call("github", self.COMMENT), dict(number=41, id=1))
+        self.assertEqual(self.writes(), [self.COMMENTED])
+        # The same request again finds the first copy.
+        self.assertEqual(self.call("github", self.COMMENT), dict(number=41, id=1))
+        self.assertEqual(self.writes(), [self.COMMENTED])
+
+    def test_direct_comment_is_checked_before_any_write(self):
+        for change, category in ((dict(body="BlueExample"), "private_term"), (dict(body=" \n"), "invalid_input"),
+                                 (dict(body=None), "invalid_input"), (dict(number=True), "invalid_target"),
+                                 (dict(number="41"), "invalid_target"), (dict(number=0), "invalid_target"),
+                                 (dict(state="closed"), "invalid_fields"), (dict(title="hi"), "invalid_fields"),
+                                 (dict(comment="hi"), "invalid_fields")):
+            self.assertEqual(self.call("github", dict(self.COMMENT, **change), False)["category"], category)
+        self.assertEqual(self.call("github", dict(action="comment", number=41), False)["category"], "invalid_fields")
+        self.assertEqual(self.writes(), [])
+
+    def test_direct_comment_needs_open_issue_without_active_work(self):
+        for item in (dict(number=41, state="open", pull_request={}), dict(number=41, state="closed"),
+                     dict(number=5, state="open")):
+            (self.base/"issue").write_text(json.dumps(item))
+            self.assertEqual(self.call("github", self.COMMENT, False)["category"], "issue_not_open")
+        (self.base/"issue").unlink()
+        folder = self.root/".git/gate-workflow-v2"
+        folder.mkdir(exist_ok=True)
+        for job in (dict(phase="develop"), dict(phase="deliver", hold="wait for user")):
+            (folder/"41.json").write_text(json.dumps(job))
+            self.assertEqual(self.call("github", self.COMMENT, False)["category"], "use_gate_workflow")
+        self.assertEqual(self.writes(), [])
+        (folder/"41.json").write_text(json.dumps(dict(phase="cancelled")))
+        self.call("github", self.COMMENT)
+        self.assertEqual(self.writes(), [self.COMMENTED])
+
+    def test_direct_comment_with_unknown_result(self):
+        (self.base/"comment-unapplied").touch()
+        self.assertEqual(self.call("github", self.COMMENT, False)["category"], "comment_unconfirmed")
+        (self.base/"comment-unapplied").unlink()
+        (self.base/"comment-lost").touch()
+        # Only the reply was lost: reading it back confirms it.
+        self.assertEqual(self.call("github", self.COMMENT)["id"], 1)
+        self.assertEqual(self.writes(), [self.COMMENTED, self.COMMENTED])
+
     def test_other_direct_writes_stay_blocked(self):
         for payload in (dict(action="issue", title="hi", body="hello"),
                         dict(action="edit", number=41, state="open"),
                         dict(action="edit", number=41, state="closed", body="changed"),
-                        dict(action="comment", number=41, body="hello"),
                         dict(action="edit-comment", number=41, body="hello"),
                         dict(action="edit-pr", number=41, title="hello"),
                         dict(action="pr", title="hi", body="hello", head="topic", base="main")):

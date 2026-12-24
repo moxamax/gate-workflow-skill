@@ -451,64 +451,80 @@ def gate_ledger(root):
         raise Blocked(str(error))
 
 
+# Every comment sent by the installed entry starts with this line. It tells readers who typed the
+# text. It proves nothing about approval, and a missing line does not prove the owner wrote it.
+AGENT_NOTE = "> 🤖 由 agent 代發，內容經本人在對話中同意\n\n"
+
+
 def comment_text(body):
     # GitHub may return other line endings or drop outer whitespace.
     return (body or "").replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
-def has_comment(root, repo, number, author, body, count=None):
-    # A match is proof by itself. Absence is only known after reading every expected comment.
+def find_comment(root, repo, number, author, body, count=None):
+    # Return the ID of the author's own copy. A match is proof by itself.
+    # Absence is only known after reading every expected comment.
     seen, page = set(), 1
     while True:
         rows = gh_read(root, f"repos/{repo}/issues/{number}/comments?per_page=100&page={page}")
         for row in rows:
             if (row.get("user") or {}).get("id") == author and comment_text(row["body"]) == comment_text(body):
-                return True
+                return row["id"]
             seen.add(row["id"])
         if len(rows) < 100:
             break
         page += 1
     if len(seen) != count:
         raise Blocked("comments_unverified")
-    return False
+    return None
 
 
 def ensure_comment(root, repo, number, body, count, private):
     author = gh_read(root, "user")["id"]
     if type(author) is not int:
         raise Blocked("comments_unverified")
-    if has_comment(root, repo, number, author, body, count):
-        return
+    found = find_comment(root, repo, number, author, body, count)
+    if found:
+        return found
     try:
         github(root, repo, dict(action="comment", number=number, body=body), private,
                lambda *_: nullcontext())
     except Exception:
         pass  # The reply may be lost after the comment landed. Only reading it back decides.
     try:
-        confirmed = has_comment(root, repo, number, author, body)
+        found = find_comment(root, repo, number, author, body)
     except Exception:
-        confirmed = False
-    if not confirmed:
+        found = None
+    if not found:
         raise Blocked("comment_unconfirmed")
+    return found
+
+
+def agent_comment(body, private):
+    if not isinstance(body, str) or not body.strip():
+        raise Blocked("invalid_input")
+    check(body, private)
+    return AGENT_NOTE + body
 
 
 def github_with_comment(root, repo, data, private, guard):
-    # Only the installed entry accepts this field. Every check on the text runs before any write.
+    # Only the installed entry marks comments. Every check on the text runs before any write.
+    if data.get("action") == "comment":
+        if set(data) != {"action", "number", "body"}:
+            raise Blocked("invalid_fields")
+        number, body = data["number"], agent_comment(data["body"], private)
+        if type(number) is not int or number < 1:
+            raise Blocked("invalid_target")
+        with idle_issue(root, repo, number) as item:
+            return dict(number=number, id=ensure_comment(root, repo, number, body, item["comments"], private))
     if "comment" in data:
-        body = data.pop("comment")
-        if not isinstance(body, str) or not body.strip():
-            raise Blocked("invalid_input")
-        check(body, private)
-        guard = partial(guard, comment=body, private=private)
+        guard = partial(guard, comment=agent_comment(data.pop("comment"), private), private=private)
     return github(root, repo, data, private, guard)
 
 
 @contextmanager
-def gate_github(root, repo, action, data, number, comment=None, private=()):
-    # Closing an issue without its own active record, optionally after one comment, is the only
-    # standalone GitHub write.
-    if action != "edit" or data != {"state": "closed"}:
-        raise Blocked("use_gate_workflow")
+def idle_issue(root, repo, number):
+    # An open issue without its own active record. Holds the Gate lock, so no work starts meanwhile.
     with gate_ledger(root) as (_, folder):
         record = folder / f"{number}.json"
         if record.exists() and json.loads(record.read_text())["phase"] not in ("done", "cancelled"):
@@ -516,6 +532,16 @@ def gate_github(root, repo, action, data, number, comment=None, private=()):
         item = gh_read(root, f"repos/{repo}/issues/{number}")
         if item["number"] != number or "pull_request" in item or item["state"] != "open":
             raise Blocked("issue_not_open")
+        yield item
+
+
+@contextmanager
+def gate_github(root, repo, action, data, number, comment=None, private=()):
+    # Besides a single comment, closing an idle issue, optionally after one comment, is the only
+    # standalone GitHub write.
+    if action != "edit" or data != {"state": "closed"}:
+        raise Blocked("use_gate_workflow")
+    with idle_issue(root, repo, number) as item:
         if comment is not None:
             ensure_comment(root, repo, number, comment, item["comments"], private)
         try:
