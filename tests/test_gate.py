@@ -497,6 +497,19 @@ class GateTest(unittest.TestCase):
         self.verdict(token, error="issue_changed")
         self.call("reapprove", "missing_text", approval="")
 
+    def test_comment_during_pause_needs_new_approval_after_continue(self):
+        original = self.read("issue")
+        self.verdict(self.submit())
+        self.call("pause", reason="scope decision")
+        self.write("issue", dict(original, comments=1))
+        self.write("comments", [dict(id=1, user=original["user"], updated_at="today", body="new requirement")])
+        self.call("reapprove", "paused", approval="new scope")
+        self.call("continue", decision="proceed")
+        self.call("deliver", "issue_changed")
+        self.assertEqual(self.call("reapprove", approval="new scope")["phase"], "develop")
+        self.call("deliver", "wrong_phase")
+        self.assertFalse((self.base/"pushes").exists())
+
     def test_organization_requires_explicit_user_and_keeps_it_through_delivery(self):
         self.write("owner", dict(type="Organization", id=18, login="example"))
         issue = dict(self.read("issue"), author_association="MEMBER",

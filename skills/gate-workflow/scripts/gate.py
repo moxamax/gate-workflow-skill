@@ -293,12 +293,16 @@ def idle_v2(folder, reason):
         require(json.loads(path.read_text())["phase"] in ("done", "cancelled"), reason)
 
 
-def yielded(folder, reason, own=None):
+def at_rest(job):
     # Paused work gives up its turn unless it may have remote effects to reconcile.
+    return (job["phase"] in ("done", "cancelled") or
+            ("hold" in job and not any(k in job for k in ("pending", "pr", "merged"))))
+
+
+def yielded(folder, reason, own=None):
     for path in folder.glob("*.json"):
         job = json.loads(path.read_text())
-        require(path == own or job["phase"] in ("done", "cancelled") or
-                ("hold" in job and not any(k in job for k in ("pending", "pr", "merged"))), reason)
+        require(path == own or at_rest(job), reason)
 
 
 def legacy_evidence(root, repo, data):

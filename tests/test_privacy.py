@@ -895,12 +895,27 @@ else:
         (self.base/"issue").unlink()
         folder = self.root/".git/gate-workflow-v2"
         folder.mkdir(exist_ok=True)
-        for job in (dict(phase="develop"), dict(phase="deliver", hold="wait for user")):
+        held = dict(phase="deliver", hold="wait for user")
+        for job in (dict(phase="develop"), dict(phase="review"), dict(held, pending="push"), dict(held, pr=5),
+                    dict(held, merged="a"*40)):
             (folder/"41.json").write_text(json.dumps(job))
             self.assertEqual(self.call("github", self.COMMENT, False)["category"], "use_gate_workflow")
         self.assertEqual(self.writes(), [])
         (folder/"41.json").write_text(json.dumps(dict(phase="cancelled")))
         self.call("github", self.COMMENT)
+        self.assertEqual(self.writes(), [self.COMMENTED])
+
+    def test_direct_comment_on_paused_work_keeps_the_record(self):
+        folder = self.root/".git/gate-workflow-v2"
+        folder.mkdir(exist_ok=True)
+        record = json.dumps(dict(phase="develop", hold="rework_limit"))
+        (folder/"41.json").write_text(record)
+        self.call("github", self.COMMENT)
+        self.assertEqual(self.writes(), [self.COMMENTED])
+        self.assertEqual((folder/"41.json").read_text(), record)
+        # Closing stays with Gate, with or without a comment.
+        for close in (self.CLOSE, dict(action="edit", number=41, state="closed")):
+            self.assertEqual(self.call("github", close, False)["category"], "use_gate_workflow")
         self.assertEqual(self.writes(), [self.COMMENTED])
 
     def test_direct_comment_with_unknown_result(self):

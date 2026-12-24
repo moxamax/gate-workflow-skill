@@ -515,7 +515,7 @@ def github_with_comment(root, repo, data, private, guard):
         number, body = data["number"], agent_comment(data["body"], private)
         if type(number) is not int or number < 1:
             raise Blocked("invalid_target")
-        with idle_issue(root, repo, number) as item:
+        with idle_issue(root, repo, number, paused=True) as item:
             return dict(number=number, id=ensure_comment(root, repo, number, body, item["comments"], private))
     if "comment" in data:
         guard = partial(guard, comment=agent_comment(data.pop("comment"), private), private=private)
@@ -523,12 +523,15 @@ def github_with_comment(root, repo, data, private, guard):
 
 
 @contextmanager
-def idle_issue(root, repo, number):
+def idle_issue(root, repo, number, paused=False):
     # An open issue without its own active record. Holds the Gate lock, so no work starts meanwhile.
-    with gate_ledger(root) as (_, folder):
+    # With paused, held work also counts. Gate then sees the changed scope and asks for approval.
+    with gate_ledger(root) as (gate, folder):
         record = folder / f"{number}.json"
-        if record.exists() and json.loads(record.read_text())["phase"] not in ("done", "cancelled"):
-            raise Blocked("use_gate_workflow")
+        if record.exists():
+            job = json.loads(record.read_text())
+            if not (gate.at_rest(job) if paused else job["phase"] in ("done", "cancelled")):
+                raise Blocked("use_gate_workflow")
         item = gh_read(root, f"repos/{repo}/issues/{number}")
         if item["number"] != number or "pull_request" in item or item["state"] != "open":
             raise Blocked("issue_not_open")
