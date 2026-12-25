@@ -60,6 +60,12 @@ elif args[3]=="repos/example/demo":
         sys.exit(1)
     visibility = (flags/"visibility").read_text() if (flags/"visibility").exists() else "public"
     print(json.dumps(dict(full_name="example/demo", visibility=visibility, default_branch="main")))
+    if (flags/"origin-moves").exists():
+        # The first read selects the rules. Origin changes during the second one.
+        if (flags/"origin-moves").read_text():
+            config = Path(".git/config")
+            config.write_text(config.read_text().replace("example/demo", "example/other"))
+        (flags/"origin-moves").write_text("next")
     if (flags/"turns-public").exists():
         (flags/"visibility").write_text("public")
 elif args[3].endswith("/commits/main"):
@@ -437,6 +443,164 @@ else:
         self.terms.write_text("SomethingElse\n")
         remote.write_text(f"{tag}\trefs/tags/v1\n")
         self.assertEqual(self.call("push", data)["commits"], 2)
+
+    def real_remote(self):
+        """Send pushes and remote reads to a local bare repository through real Git."""
+        shim, self.attempt, self.bare = self.base/"git", self.base/"attempt", self.base/"origin.git"
+        real, url = str(shim.resolve()), self.git("remote", "get-url", "origin")
+        self.git("init", "-q", "--bare", str(self.bare))
+        self.git("--git-dir", str(self.bare), "symbolic-ref", "HEAD", "refs/heads/main")
+        shim.unlink()
+        shim.write_text("#!" + sys.executable + "\n" + r'''
+import json, os, sys
+from pathlib import Path
+base, args = Path(__file__).parent, sys.argv[1:]
+if "push" in args:
+    (base/"attempt").write_text(json.dumps(args))
+    if (base/"tag-lost").exists():
+        sys.exit()
+# Every GitHub address stays on this machine, including one a test switches to.
+local = [part for url in ("{URL}", "https://github.com/example/other.git")
+         for part in ("-c", f"url.{base}/origin.git.insteadOf={url}")]
+os.execv(REAL, ["git", *(local if {"push", "ls-remote"} & set(args) else []), *args])
+'''.replace("REAL", repr(real)).replace("{URL}", url))
+        shim.chmod(0o700)
+
+    def tagged(self, *args):
+        self.git("tag", *(args or ("-am", "demo v1", "v1")))
+        self.real_remote()
+        head = self.git("rev-parse", "HEAD")
+        self.publish(f"{head}:refs/heads/main")
+        return dict(tag="v1", head=head)
+
+    def publish(self, *refspecs):
+        self.git("push", "-q", "--force", str(self.bare), *refspecs)
+        self.attempt.unlink()
+
+    def published(self):
+        rows = self.git("ls-remote", "--refs", str(self.bare)).splitlines()
+        return {name: sha for sha, name in (row.split("\t") for row in rows)}
+
+    def assert_tag_blocked(self, data, category):
+        before = self.published()
+        self.assertEqual(self.call("tag", data, False), dict(stop="privacy_blocked", category=category))
+        self.assertFalse(self.attempt.exists())
+        self.assertEqual(self.published(), before)
+
+    def test_tag_publishes_one_new_tag_of_a_delivered_commit(self):
+        self.git("tag", "other")
+        data = self.tagged()
+        # Neither uncommitted files nor a newer local commit belong to the tag.
+        (self.root/"untracked").touch()
+        self.git("commit", "--allow-empty", "-qm", "later")
+        local, oid = self.git("for-each-ref"), self.git("rev-parse", "v1")
+        result = dict(tag="v1", object=oid, commit=data["head"])
+        self.assertEqual(self.call("tag", data), result)
+        self.assertEqual(self.published(), {"refs/heads/main": data["head"], "refs/tags/v1": oid})
+        self.assertEqual(self.git("for-each-ref"), local)
+        args = json.loads(self.attempt.read_text())
+        self.assertFalse([a for a in args if "force" in a or a in ("-f", "--tags", "--delete") or a[0] == "+"])
+        # A repeated request reads the remote and sends nothing.
+        self.attempt.unlink()
+        self.assertEqual(self.call("tag", data), dict(result, already=True))
+        self.assertFalse(self.attempt.exists())
+
+    def test_lightweight_tag_from_the_project_entry(self):
+        self.use_project_cli()
+        data = dict(self.tagged("release/v1"), tag="release/v1")
+        self.assertEqual(self.call("tag", data)["object"], data["head"])
+        self.assertEqual(self.published()["refs/tags/release/v1"], data["head"])
+
+    def test_tag_never_replaces_a_remote_tag(self):
+        old = self.git("rev-parse", "HEAD")
+        self.git("commit", "--allow-empty", "-qm", "second")
+        data = self.tagged()
+        self.publish(f"{old}:refs/tags/v1")
+        self.assert_tag_blocked(data, "tag_exists")
+
+    def test_tag_needs_a_delivered_commit(self):
+        delivered = self.git("rev-parse", "HEAD")
+        self.git("commit", "--allow-empty", "-qm", "local only")
+        data = self.tagged()
+        self.publish(f"{delivered}:refs/heads/main", f"{data['head']}:refs/heads/side")
+        self.assert_tag_blocked(data, "undelivered_commit")
+        # A graft claims that the remote commit already contains the local one.
+        grafts = self.root/".git/info/grafts"
+        grafts.parent.mkdir(exist_ok=True)
+        grafts.write_text(f"{delivered} {data['head']}\n{data['head']}\n")
+        self.assertEqual(self.git("rev-list", data["head"], "--not", delivered), "")
+        self.assert_tag_blocked(data, "undelivered_commit")
+        grafts.unlink()
+        # The remote moved to a commit this clone has not fetched.
+        tree = self.git("--git-dir", str(self.bare), "rev-parse", "main^{tree}")
+        new = self.git("--git-dir", str(self.bare), "-c", "user.name=E", "-c", "user.email=e@example.com",
+                       "commit-tree", "-m", "elsewhere", tree)
+        self.git("--git-dir", str(self.bare), "update-ref", "refs/heads/main", new)
+        self.assert_tag_blocked(data, "fetch_target")
+        self.git("--git-dir", str(self.bare), "update-ref", "-d", "refs/heads/main")
+        self.assert_tag_blocked(data, "undelivered_commit")
+
+    def test_tag_never_resolves_to_a_similar_name(self):
+        old = self.git("rev-parse", "HEAD")
+        self.git("commit", "--allow-empty", "-qm", "second")
+        data = self.tagged()
+        similar = ("refs/heads/refs/tags/v1", "refs/remotes/refs/tags/v1/HEAD")
+        self.publish(*(f"{old}:{name}" for name in similar))
+        oid = self.git("rev-parse", "v1")
+        # A branch named like the tag object must not become the source.
+        self.git("update-ref", "refs/heads/" + oid, old)
+        self.call("tag", data)
+        self.assertEqual(self.published(), {"refs/heads/main": data["head"], "refs/tags/v1": oid,
+                                            **dict.fromkeys(similar, old)})
+        self.git("branch", "refs/tags/v2")
+        for name in ("v2", "V1"):
+            self.attempt.unlink(missing_ok=True)
+            self.assert_tag_blocked(dict(data, tag=name), "invalid_tag")
+
+    def test_private_tag_follows_visibility_changes(self):
+        (self.base/"visibility").write_text("private")
+        self.git("config", "--local", "gateworkflow.incrementalRepo", "example/demo")
+        data = self.tagged("-am", "BlueExample", "v1")
+        (self.base/"turns-public").touch()
+        self.assert_tag_blocked(data, "target_changed")
+        (self.base/"turns-public").unlink()
+        (self.base/"visibility").write_text("private")
+        (self.base/"origin-moves").touch()
+        self.assert_tag_blocked(data, "target_changed")
+        (self.base/"origin-moves").unlink()
+        self.git("remote", "set-url", "origin", "https://github.com/example/demo.git")
+        self.call("tag", data)
+        # Becoming public again needs a full audit, which reads this tag.
+        self.assertEqual(self.marker(), "")
+
+    def test_tag_checks_its_own_content(self):
+        data = self.tagged("-am", "BlueExample", "v1")
+        self.assert_tag_blocked(data, "private_term")
+        self.git("tag", "-f", "-am", "ghp_" + "t"*32, "v1")
+        self.assert_tag_blocked(data, "credential")
+        self.git("tag", "BlueExample")
+        self.assert_tag_blocked(dict(data, tag="BlueExample"), "private_term")
+
+    def test_tag_rejects_other_targets(self):
+        old = self.git("rev-parse", "HEAD")
+        self.git("commit", "--allow-empty", "-qm", "second")
+        self.git("tag", "-am", "outer", "outer", self.git("rev-parse", "HEAD^{tree}"))
+        data = self.tagged()
+        for change, category in ((dict(head=old), "invalid_tag"), (dict(tag="v2"), "invalid_tag"),
+                                 (dict(tag="outer"), "invalid_tag"), (dict(tag="v1:refs/heads/main"), "invalid_tag"),
+                                 (dict(tag="*"), "invalid_tag"), (dict(tag="../heads/main"), "invalid_tag"),
+                                 (dict(head="HEAD"), "invalid_input"), (dict(tag=1), "invalid_input"),
+                                 (dict(force=True), "invalid_fields")):
+            self.assert_tag_blocked(dict(data, **change), category)
+        self.git("remote", "set-url", "--push", "origin", "https://github.com/example/other.git")
+        self.assert_tag_blocked(data, "target_changed")
+
+    def test_tag_reports_an_unconfirmed_push(self):
+        data = self.tagged()
+        (self.base/"tag-lost").touch()
+        self.assertEqual(self.call("tag", data, False)["category"], "tag_unconfirmed")
+        self.assertTrue(self.attempt.exists())
+        self.assertEqual(self.git("for-each-ref", "refs/gate-workflow-tag"), "")
 
     def test_refused_push_does_not_record_an_audit(self):
         folder = self.root/".git/gate-workflow-v2"

@@ -4,11 +4,13 @@ from contextlib import contextmanager, nullcontext
 from functools import partial
 import html
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import unicodedata
+import uuid
 from urllib.parse import unquote
 
 
@@ -17,8 +19,9 @@ class Blocked(Exception):
 
 
 def git(root, *args):
+    # Neither replacements nor grafts may rewrite the history being checked.
     return subprocess.check_output(["git", "--no-replace-objects", "-C", str(root), *args],
-                                   stderr=subprocess.DEVNULL)
+                                   stderr=subprocess.DEVNULL, env={**os.environ, "GIT_GRAFT_FILE": os.devnull})
 
 
 def normalize(s):
@@ -370,6 +373,12 @@ def audited(root):
         raise
 
 
+def forget_audit(root):
+    # Becoming public later needs a new full audit.
+    if audited(root):
+        git(root, "config", "--local", "--unset-all", AUDITED)
+
+
 def remote_base(root, target, head):
     """Return the newest commit the remote already has, or None when nothing can be skipped."""
     rows = (line.split("\t") for line in git(root, "ls-remote", "origin", "HEAD", target).decode().splitlines())
@@ -398,6 +407,77 @@ def full_audit(root, repo, head, private):
     return {**history(root, head, private, others=others), **audit(root, repo, private)}
 
 
+def verify_remote(root, repo, repository):
+    remotes = git(root, "remote", "get-url", "--push", "--all", "origin").splitlines()
+    if repository(root) != repo or remotes != git(root, "remote", "get-url", "origin").splitlines():
+        raise Blocked("target_changed")
+
+
+def push_tag(root, repo, data, private, repository):
+    """Publish one new tag for a commit the remote default branch already has. Never move a tag."""
+    if set(data) != {"tag", "head"}:
+        raise Blocked("invalid_fields")
+    tag, head = data["tag"], data["head"]
+    if not all(isinstance(v, str) for v in (tag, head)) or not re.fullmatch("[0-9a-f]{40}", head):
+        raise Blocked("invalid_input")
+    check(tag, private)
+    target = "refs/tags/" + tag
+    try:
+        git(root, "check-ref-format", target)
+    except subprocess.CalledProcessError:
+        raise Blocked("invalid_tag")
+    # Listing compares the stored name, so another letter case or a branch never matches.
+    rows = git(root, "for-each-ref", "--format=%(refname) %(objectname)", target).decode().splitlines()
+    oid = dict(row.split(" ") for row in rows).get(target)
+    if not oid:
+        raise Blocked("invalid_tag")
+    kind = git(root, "cat-file", "-t", oid).decode().strip()
+    if kind == "tag":
+        raw = git(root, "cat-file", "tag", oid)
+        if not raw.startswith(f"object {head}\ntype commit\n".encode()):
+            raise Blocked("invalid_tag")
+        if not payload(raw, private):
+            raise Blocked("unreadable_tag")
+    elif oid != head or kind != "commit":
+        raise Blocked("invalid_tag")
+
+    def remote():
+        rows = (line.split("\t") for line in git(root, "ls-remote", "origin", "HEAD", target).decode().splitlines())
+        return {name: sha for sha, name in rows}
+
+    # The content was checked with the rules for this visibility.
+    if is_private(root, repo) != (private is None):
+        raise Blocked("target_changed")
+    refs = remote()
+    # Only local steps follow until the push, so origin is confirmed after the slow reads.
+    verify_remote(root, repo, repository)
+    if "HEAD" not in refs:
+        raise Blocked("undelivered_commit")
+    require_commit(root, refs["HEAD"], "fetch_target")
+    # The branch push has already checked everything the tag leads to.
+    if git(root, "rev-list", "--max-count=1", head, "--not", refs["HEAD"]):
+        raise Blocked("undelivered_commit")
+    result = {"tag": tag, "object": oid, "commit": head}
+    if target in refs:
+        # The same tag means an earlier attempt landed.
+        if refs[target] != oid:
+            raise Blocked("tag_exists")
+        return {**result, "already": True}
+    if private is None:
+        forget_audit(root)
+    # Git guesses at a single name and may pick a branch that ends the same way. A pattern is exact on
+    # both sides. Without force, Git also refuses a tag that appeared in the meantime.
+    space = f"refs/gate-workflow-tag/{uuid.uuid4().hex}/"
+    git(root, "update-ref", space+tag, oid)
+    try:
+        git(root, "push", "--no-follow-tags", "--recurse-submodules=no", "origin", space+"*:refs/tags/*")
+    finally:
+        git(root, "update-ref", "-d", space+tag)
+    if remote().get(target) != oid:
+        raise Blocked("tag_unconfirmed")
+    return result
+
+
 def push(root, repo, data, private, repository, guard, *, before_head=None):
     if set(data) != {"branch", "head"}:
         raise Blocked("invalid_fields")
@@ -406,20 +486,17 @@ def push(root, repo, data, private, repository, guard, *, before_head=None):
     target = "refs/heads/" + branch
 
     def verify(expected):
-        remotes = git(root, "remote", "get-url", "--push", "--all", "origin").splitlines()
-        if (repository(root) != repo or remotes != git(root, "remote", "get-url", "origin").splitlines()
-                or git(root, "symbolic-ref", "HEAD").decode().strip() != target
+        verify_remote(root, repo, repository)
+        if (git(root, "symbolic-ref", "HEAD").decode().strip() != target
                 or git(root, "rev-parse", "HEAD").decode().strip() != expected
                 or git(root, "status", "--porcelain")):
             raise Blocked("target_changed")
 
     verify(before_head or head)
-    known = audited(root)
     # The first push to a public repository also reads everything that is already there.
-    full = private is not None and known != [repo]
-    if private is None and known:
-        # Becoming public later needs a new full audit.
-        git(root, "config", "--local", "--unset-all", AUDITED)
+    full = private is not None and audited(root) != [repo]
+    if private is None:
+        forget_audit(root)
     if full:
         counts = full_audit(root, repo, head, private)
     else:
@@ -618,6 +695,8 @@ def run(repository, guard_github, guard_push, send):
         return full_audit(root, repo, data, private)
     if args.action == "push":
         return push(root, repo, data, private, repository, guard_push)
+    if args.action == "tag":
+        return push_tag(root, repo, data, private, repository)
     if args.action == "github":
         return send(root, repo, data, private, guard_github)
     if args.action == "check" and isinstance(data, str) and data.strip():

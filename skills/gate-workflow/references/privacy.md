@@ -55,11 +55,12 @@ python3 -B "$skill/scripts/privacy.py" --root "$root" "$action" < "$request"
 
 ## 直接推送、留言與關單
 
-用於沒有走 Gate 的一般修改，以及補充未開工或已暫停 issue 的需求。使用者須在原始對話明確授權這次推送、留言或關單，程式無法代為判斷。沒有工作紀錄、檢查通過都不等於授權。
+用於沒有走 Gate 的一般修改、發布版本標籤，以及補充未開工或已暫停 issue 的需求。使用者須在原始對話明確授權這次推送、標籤、留言或關單，程式無法代為判斷。沒有工作紀錄、檢查通過都不等於授權。
 
 | 動作 | 輸入 | 條件 |
 | --- | --- | --- |
 | `push` | `{"branch":"main","head":"完整 SHA"}` | 工作區乾淨，目前分支與 HEAD 等於輸入值。這份 clone 沒有未完成的工作紀錄，或未完成的都已暫停且沒有 `pending`、`pr`、`merged`。不收 `issue/*` 分支，也不能帶入本機或 GitHub 上這些分支尚未進遠端預設分支的提交 |
+| `tag` | `{"tag":"v1.2.0","head":"完整 commit SHA"}` | 標籤已在本機建好並直接指向該 commit，該 commit 已在遠端預設分支。只新增一個標籤，不移動、不覆蓋、不刪除。送出後回讀，與本機相同才算成功。遠端已有相同標籤時回 `already`，不再送 |
 | `github` | `{"action":"edit","number":41,"state":"closed"}` | 該 issue 沒有未完成的工作紀錄，遠端仍開啟且不是 PR。只改狀態，不收標題、內文或重開。送出後回讀，確認已關閉才算成功 |
 | `github` 附留言 | `{"action":"edit","number":41,"state":"closed","comment":"處理結果"}` | 條件同上。先檢查文字，留言並回讀確認後才關單。留言沒通過檢查時兩者都不送 |
 | `github` 單獨留言 | `{"action":"comment","number":41,"body":"需求調整"}` | 該 issue 沒有未完成的工作紀錄，或工作已暫停且沒有 `pending`、`pr`、`merged`。遠端仍開啟且不是 PR。只新增一則留言，回讀確認後回傳留言 `id`。不能改內文，也不能改或刪既有留言 |
@@ -74,6 +75,13 @@ issue 已開工時，先說明需求變動要重新核准和驗收。使用者�
 
 先核對待推送的每筆提交都在授權內，查明推送會觸發的部署。`push` 依下方範圍檢查後推送同一個 SHA，不強制推送。最後核對到推送結束期間鎖住本機 Gate。推送後依主檔[交付](../SKILL.md#三個階段)的規則確認自動檢查與部署結果。
 
+推標籤前先查它會觸發的發布或部署，那些效果也要在授權內。先推分支，再推標籤。程式只檢查標籤名稱、訊息與建立者。commit 內容由先前的分支推送負責，所以推標籤不跑完整 audit、不查機密掃描警報，也不算已稽核。
+
+- `undelivered_commit`：標籤指向的 commit 還沒進遠端預設分支。先依授權推送分支。
+- `tag_exists`：遠端已有同名但不同的標籤。不覆蓋，由使用者決定是否改用新版本號。
+- `invalid_tag`：標籤不存在、名稱不合規或沒有直接指向該 commit。
+- `unreadable_tag`：標籤訊息不是可讀的 UTF-8 文字，無法檢查。
+- `tag_unconfirmed`：標籤可能已送出。先查遠端，再用同一份請求重跑。
 - `use_gate_workflow`：該 issue 或推送受未完成的工作限制，或動作不在上表。改用 [Gate 流程](operations.md)。
 - `legacy_work`：舊版帳本有未交付的工作或已缺失。依[恢復說明](operations.md#恢復)查證。
 - `busy`：另一個 Gate 動作執行中，等它結束。
@@ -90,7 +98,7 @@ issue 已開工時，先說明需求變動要重新核准和驗收。使用者�
 
 推送只查遠端還沒有的提交。例外是第一次推到公開 repo，或 repo 剛從私人轉為公開：會先跑一次完整 audit，
 包含遠端所有分支和標籤。本機缺少其中的提交時回 `fetch_target`，先 `git fetch origin --tags`。通過後程式把 repo 名稱記在這份 clone 的 `gateworkflow.incrementalRepo`，之後只查新提交。
-推送私人 repo 時會清掉這筆紀錄，日後轉公開就會再查一次。
+推送分支或標籤到私人 repo 時會清掉這筆紀錄，日後轉公開就會再查一次。
 
 - 舊內容擋住完整 audit 時，向使用者說明類別。使用者已盤點舊風險並同意分開處理，才可執行
   `git config --local gateworkflow.incrementalRepo owner/repo`，填入小寫的實際 GitHub repo。

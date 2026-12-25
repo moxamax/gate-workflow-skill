@@ -16,9 +16,10 @@ python3 -B scripts/project_privacy.py --root "$PWD" history < tmp/head.json
 python3 -B scripts/project_privacy.py --root "$PWD" audit < tmp/head.json
 python3 -B scripts/project_privacy.py --root "$PWD" github < tmp/github.json
 python3 -B scripts/project_privacy.py --root "$PWD" push < tmp/push.json
+python3 -B scripts/project_privacy.py --root "$PWD" tag < tmp/tag.json
 ```
 
-`history` 和 `audit` 接受完整 commit SHA 的 JSON 字串，後者會唯讀查 GitHub。推送輸入只有 `branch`、`head`。舊版 `issue/*` 分支保留，禁止經此入口推送或開 PR。若推送會帶出這些分支尚未進遠端 main 的提交，先停下核對。操作受阻或結果不明，查明前不重送、不改用裸 Git 或 gh 繞過。
+`history` 和 `audit` 接受完整 commit SHA 的 JSON 字串，後者會唯讀查 GitHub。推送輸入只有 `branch`、`head`，標籤輸入只有 `tag`、`head`。舊版 `issue/*` 分支保留，禁止經此入口推送或開 PR。若推送會帶出這些分支尚未進遠端 main 的提交，先停下核對。操作受阻或結果不明，查明前不重送、不改用裸 Git 或 gh 繞過。
 
 本專案的 `github` 入口接受一份 JSON 物件。每次只送一筆。
 
